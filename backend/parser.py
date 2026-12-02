@@ -16,10 +16,10 @@ import fitz  # PyMuPDF
 from PIL import Image, ImageChops
 
 from .config import ASSETS_DIR, UPLOADS_DIR
-from .ocr_engine import ocr_image_text
+from .ocr_engine import ocr_image_text, ocr_images_parallel
 from .templates_catalog import resolve_pantone_hex
 
-RENDER_DPI = 160
+RENDER_DPI = 140
 PT_TO_PX = RENDER_DPI / 72.0
 PT_TO_CM = 2.54 / 72.0
 
@@ -68,7 +68,7 @@ def _crop_pil_from_pt(
     if trim:
         crop = _trim_with_margin(crop, margin=8)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    crop.save(str(out_path), "PNG", optimize=True)
+    crop.save(str(out_path), "PNG", compress_level=1)
     return str(out_path)
 
 
@@ -405,6 +405,7 @@ def _extract_anchored_slots(
             barriers.append({"code": "__BAR__", "x0": w[0], "y0": w[1], "x1": w[2], "y1": w[3]})
 
     slots: List[Dict[str, Any]] = []
+    ocr_needed: List[Tuple[int, Path]] = []
     for anc in sorted(anchors, key=lambda a: a["num"]):
         ax0 = max(12 * sx, anc["x0"] - 6 * sx)
         ay0 = anc["y0"] - 4 * sy
@@ -454,7 +455,7 @@ def _extract_anchored_slots(
                 img_path = _crop_pil_from_pt(pil_page, page, img_rect, out_dir / f"{prefix}_{anc['code']}.png", trim=True)
                 vec_clip = _tight_content_clip_pt(pil_page, page, search_rect=img_rect, margin_pt=3.0)
                 if not dim and img_path:
-                    dim = _extract_dimension_hint(ocr_image_text(Path(img_path)), cm_mm_only=True)
+                    ocr_needed.append((len(slots), Path(img_path)))
 
         slots.append(
             {
@@ -469,10 +470,18 @@ def _extract_anchored_slots(
                 "colspan": 1,
             }
         )
+
+    if ocr_needed:
+        ocr_map = ocr_images_parallel([p for _, p in ocr_needed])
+        for s_idx, p in ocr_needed:
+            txt = ocr_map.get(p, "")
+            if txt:
+                slots[s_idx]["dimensions"] = _extract_dimension_hint(txt, cm_mm_only=True)
+
     return slots
 
 
-def _extract_material_images(doc: fitz.Document, materials: List[Dict[str, Any]], out_dir: Path) -> None:
+def _extract_material_images(doc: fitz.Document, materials: List[Dict[str, Any]], out_dir: Path, dpi: int = 120) -> None:
     if len(doc) < 4:
         return
 
@@ -501,7 +510,7 @@ def _extract_material_images(doc: fitz.Document, materials: List[Dict[str, Any]]
     img_counter = 0
     for p_idx in range(3, len(doc)):
         page = doc[p_idx]
-        pil_page = _page_to_pil(page, dpi=150)
+        pil_page = _page_to_pil(page, dpi=dpi)
 
         labels: List[Tuple[fitz.Rect, str, Optional[int]]] = []
         for b in page.get_text("blocks"):
@@ -563,7 +572,7 @@ def _sample_swatch_hex(pil_img: Image.Image, page: fitz.Page, rect: fitz.Rect) -
     return f"#{rs[mid]:02X}{gs[mid]:02X}{bs[mid]:02X}"
 
 
-def _extract_colors(page: fitz.Page, out_dir: Path) -> Dict[str, Any]:
+def _extract_colors(page: fitz.Page, out_dir: Path, dpi: int = 125) -> Dict[str, Any]:
     """
     Extrai os blocos de cores da Página 3 dinamicamente, suportando tanto
     'COLOR 1..4' (AV02/CP025/FichaemBranco) quanto 'RB - A..D' (Rebecca Bonbon).
@@ -572,7 +581,7 @@ def _extract_colors(page: fitz.Page, out_dir: Path) -> Dict[str, Any]:
     h_pg = page.rect.height
     sx = w_pg / 595.28
     sy = h_pg / 841.89
-    pil_page = _page_to_pil(page, dpi=150)
+    pil_page = _page_to_pil(page, dpi=dpi)
     words = page.get_text("words")
 
     # Detecta se usa blocos 'RB - A..D' (ou qualquer 'XX - A..D') ou 'COLOR 1..4'
@@ -794,7 +803,7 @@ def parse_mother_file(file_path: Path, session_id: Optional[str] = None) -> Dict
     gc.collect()
 
     materials = _extract_materials_list(p1)
-    _extract_material_images(doc, materials, out_dir)
+    _extract_material_images(doc, materials, out_dir, dpi=min(page_dpi, 120))
 
     # Page 2: Color Distribution + Applications — extração universal por âncoras (suporta 4 ou 5 colunas!)
     p2_apps: List[Dict[str, Any]] = []
@@ -846,7 +855,7 @@ def parse_mother_file(file_path: Path, session_id: Optional[str] = None) -> Dict
 
     colors_data = {"colorways": []}
     if len(doc) >= 3:
-        colors_data = _extract_colors(doc[2], out_dir)
+        colors_data = _extract_colors(doc[2], out_dir, dpi=min(page_dpi, 125))
         gc.collect()
 
     page_count = len(doc)

@@ -386,9 +386,10 @@ function submitMotherAndFiles() {
           const stepPct = 74 + Math.round(((i + 0.5) / extrasToUpload.length) * 24);
           setProgress(true, stepPct, `Anexando file ${i + 1} de ${extrasToUpload.length}: ${ef.name}...`);
           try {
+            const isLast = i === extrasToUpload.length - 1;
             const efd = new FormData();
             efd.append('extra_files', ef);
-            const r = await fetch(`/api/families/${data.family_id}/upload-files`, {
+            const r = await fetch(`/api/families/${data.family_id}/upload-files?skip_export=${isLast ? 'false' : 'true'}`, {
               method: 'POST',
               headers: apiHeaders(),
               body: efd,

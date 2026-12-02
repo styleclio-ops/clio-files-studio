@@ -1009,6 +1009,7 @@ async def upload_mother_sheet(
 async def upload_additional_family_files(
     family_id: int,
     extra_files: List[UploadFile] = File(...),
+    skip_export: bool = False,
 ):
     conn = get_conn()
     fam = conn.execute("SELECT * FROM families WHERE id = ?", (family_id,)).fetchone()
@@ -1033,8 +1034,10 @@ async def upload_additional_family_files(
             reports.append(rep)
         finally:
             tmp.unlink(missing_ok=True)
+            gc.collect()
 
-    _export_family_files_folder(family_dir, parsed)
+    if not skip_export:
+        _export_family_files_folder(family_dir, parsed)
     now = datetime.now().isoformat()
     conn.execute(
         "UPDATE families SET mother_data_json=?, updated_at=? WHERE id=?",
