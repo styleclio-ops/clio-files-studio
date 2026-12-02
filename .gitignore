@@ -1,0 +1,22 @@
+# Ambientes virtuais e cache Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+
+# Dados de runtime, banco local, credenciais e uploads (nunca subir ao GitHub!)
+storage/
+*.db
+*.db-journal
+google_drive_credentials.json
+.env
+.env.*
+
+# PDFs extras de teste local (mantemos apenas AV02.1.pdf para o botão de exemplo)
+PDF Teste/*
+!PDF Teste/AV02.1.pdf

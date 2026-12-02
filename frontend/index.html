@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clio Files Studio — Fichas de Desenvolvimento</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700;800&family=Poppins:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261202" />
+</head>
+<body>
+  <div class="top-bar">
+    <div class="container top-bar__inner">
+      <div class="top-bar__badge">
+        <span class="top-bar__dot"></span>
+        Clio Style • Sistema Interno de Fichas Técnicas
+      </div>
+      <div class="top-bar__right">
+        <a id="topbar-drive-link" class="top-bar__link" href="https://drive.google.com/drive/folders/1d1l0fa3CNyeXDVIcNvvne5F2nRQqYU5Q?usp=sharing" target="_blank" rel="noopener">
+          Pasta Google Drive ↗
+        </a>
+        <span id="topbar-user-status">Modo Teste</span>
+      </div>
+    </div>
+  </div>
+
+  <header class="site-header">
+    <div class="container site-header__inner">
+      <a href="#" class="brand" onclick="switchView('wizard'); return false;">
+        <img class="brand__logo" src="/storage/assets/clio_logo.png" alt="Clio Style" />
+        <span class="brand__divider"></span>
+        <div class="brand__title">
+          <strong>Files Studio</strong>
+          <span>Desmembramento</span>
+        </div>
+      </a>
+
+      <nav class="main-nav" aria-label="Navegação principal">
+        <button class="nav-btn is-active" data-nav="wizard" onclick="switchView('wizard')">Nova Ficha</button>
+        <button class="nav-btn" data-nav="families" onclick="switchView('families')">Famílias</button>
+        <button class="nav-btn" data-nav="shapes" onclick="switchView('shapes')">Biblioteca & Regras</button>
+        <button class="nav-btn" data-nav="users" onclick="switchView('users')">Usuários</button>
+        <button class="nav-btn" data-nav="drive" onclick="switchView('drive')">Drive</button>
+      </nav>
+
+      <button id="btn-auth-trigger" class="user-pill" onclick="openLoginModal()">
+        <span class="user-pill__dot"></span>
+        <span id="header-user-name">Entrar</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <div class="container">
+
+      <!-- ===================================================================
+           VIEW 1: WIZARD
+           =================================================================== -->
+      <section id="view-wizard" class="view-panel is-active">
+        <div class="stepper">
+          <div class="step-item is-active" data-step="1" onclick="goStep(1)">
+            <div class="step-item__num" id="step-num-1">1</div>
+            <div class="step-item__info"><strong>Ficha Mãe</strong><span id="step-sub-1">Subir .AI ou .PDF</span></div>
+          </div>
+          <div class="step-item is-locked" data-step="2" onclick="goStep(2)">
+            <div class="step-item__num" id="step-num-2">2</div>
+            <div class="step-item__info"><strong>Produto & Shape</strong><span id="step-sub-2">Escolher item</span></div>
+          </div>
+          <div class="step-item is-locked" data-step="3" onclick="goStep(3)">
+            <div class="step-item__num" id="step-num-3">3</div>
+            <div class="step-item__info"><strong>Revisar & Setas</strong><span id="step-sub-3">Conferir files e cores</span></div>
+          </div>
+          <div class="step-item is-locked" data-step="4" onclick="goStep(4)">
+            <div class="step-item__num" id="step-num-4">4</div>
+            <div class="step-item__info"><strong>Baixar Ficha</strong><span id="step-sub-4">.AI, PDF e Files</span></div>
+          </div>
+        </div>
+
+        <!-- ===============================================================
+             STEP 1: FICHA MÃE (2 ESTADOS EXCLUSIVOS: UPLOAD -> RESULTADO)
+             =============================================================== -->
+        <div id="step-1" class="card">
+          <!-- ESTADO 1A: UPLOAD -->
+          <div id="step1-upload-phase">
+            <div class="card__header">
+              <div>
+                <span class="section-eyebrow">Etapa 1 de 4</span>
+                <h2 class="section-title">Subir Ficha Mãe</h2>
+                <p class="section-subtitle">Envie a ficha mãe em <strong>.AI</strong> ou <strong>.PDF</strong> (até 200 MB). Se quiser conferir medidas exatas, anexe também a pasta <strong>Files</strong> ao lado.</p>
+              </div>
+              <button type="button" class="btn btn--ghost btn--sm" onclick="loadSampleMother()">Testar com exemplo AV02.1</button>
+            </div>
+
+            <div class="upload-split">
+              <!-- Box 1: Ficha Mãe (Obrigatório) -->
+              <div id="mother-dropzone" class="dropzone">
+                <div class="dropzone__icon">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                </div>
+                <h3>Ficha Mãe (.AI ou .PDF)</h3>
+                <p id="mother-dropzone-hint">Arraste o arquivo principal aqui ou clique abaixo para selecionar</p>
+                <label id="btn-select-mother-lbl" class="btn btn--outline">
+                  Selecionar Ficha Mãe
+                  <input id="mother-file-input" type="file" accept=".pdf,.ai" hidden />
+                </label>
+                <div id="selected-mother-label" style="margin-top:10px;font-size:0.82rem;font-weight:700;color:var(--success);"></div>
+              </div>
+
+              <!-- Box 2: Files Originais (Opcional) -->
+              <div id="extra-files-dropzone" class="dropzone dropzone--secondary">
+                <div class="dropzone__icon" style="color:var(--text-dark);">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+                </div>
+                <h3>Files Originais <span style="font-weight:500;color:var(--text-muted);font-size:0.84rem;">(Opcional)</span></h3>
+                <p>Anexe os arquivos da pasta <code>Files/</code> para conferir medidas e incluir na entrega final.</p>
+                <label class="btn btn--outline btn--sm">
+                  + Anexar Files Originais
+                  <input id="extra-files-input" type="file" accept=".ai,.pdf,.svg,.png,.jpg,.jpeg,.webp" multiple hidden />
+                </label>
+                <div id="queued-extra-files" class="queued-chips"></div>
+              </div>
+            </div>
+
+            <div id="upload-progress" class="progress-wrap">
+              <div class="progress-head">
+                <span id="progress-label">Enviando e lendo arquivo...</span>
+                <span id="progress-pct">0%</span>
+              </div>
+              <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+            </div>
+
+            <div id="step1-upload-footer" class="step-footer">
+              <div class="step-footer__left">
+                <span class="step-footer__context" id="step1-upload-hint">Selecione uma Ficha Mãe (.AI ou .PDF) para começar.</span>
+              </div>
+              <div class="step-footer__right">
+                <button id="btn-process-mother" type="button" class="btn btn--primary btn--lg" onclick="submitMotherAndFiles()" disabled>
+                  Processar Ficha Mãe →
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- ESTADO 1B: FICHA LIDA (OCULTA O UPLOAD E DEIXA SÓ O AVANÇAR!) -->
+          <div id="step1-result-phase" style="display:none;">
+            <div class="loaded-banner">
+              <div class="loaded-banner__left">
+                <div class="loaded-banner__icon">✓</div>
+                <div>
+                  <strong id="mother-summary-title" style="display:block;font-size:1.05rem;color:var(--text-strong);"></strong>
+                  <span id="mother-summary-sub" style="font-size:0.82rem;color:var(--text-secondary);">Dados do cabeçalho, aviamentos, aplicações e cores extraídos com sucesso.</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn--outline btn--sm" onclick="resetToMotherUpload()">Trocar Ficha Mãe</button>
+            </div>
+
+            <div class="summary-top">
+              <div class="summary-thumb">
+                <img id="mother-thumb-img" src="" alt="Preview Ficha Mãe" />
+              </div>
+              <div>
+                <div class="substep-label" style="margin-bottom:8px;">Cabeçalho Extraído</div>
+                <div id="mother-header-grid" class="header-kv-grid"></div>
+              </div>
+            </div>
+
+            <div class="files-gallery">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+                <div>
+                  <h4>Pasta <code>files/</code> <span id="mother-files-count" class="badge badge--orange" style="margin-left:6px;">0 assets</span></h4>
+                  <small style="color:var(--text-muted);">Todos os elementos extraídos com suas medidas para confecção.</small>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <label class="btn btn--outline btn--sm">
+                    + Anexar Files Originais
+                    <input id="late-extra-files-input" type="file" accept=".ai,.pdf,.svg,.png,.jpg,.jpeg,.webp" multiple hidden />
+                  </label>
+                  <a id="btn-dl-files-zip-step1" class="btn btn--outline btn--sm" href="#" download>Baixar files/ (.ZIP)</a>
+                </div>
+              </div>
+              <div id="files-audit-box" style="display:none;margin-top:12px;"></div>
+              <div id="unlinked-originals-box" style="display:none;margin-top:12px;padding:12px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;"></div>
+              <div id="mother-files-grid" class="files-grid"></div>
+            </div>
+
+            <div class="step-footer">
+              <div class="step-footer__left">
+                <button type="button" class="btn btn--ghost btn--sm" onclick="resetToMotherUpload()">← Enviar outra Ficha Mãe</button>
+              </div>
+              <div class="step-footer__right">
+                <button type="button" class="btn btn--primary btn--lg" onclick="goStep(2)">
+                  Avançar: Escolher Produto →
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===============================================================
+             STEP 2: ESCOLHER PRODUTO E SHAPE (1 PRODUTO OU LOTE!)
+             =============================================================== -->
+        <div id="step-2" class="card" style="display:none;">
+          <div class="card__header">
+            <div>
+              <span class="section-eyebrow">Etapa 2 de 4</span>
+              <h2 class="section-title">Escolher Produto e Vetor (Shape)</h2>
+              <p class="section-subtitle">Selecione qual item da família <strong id="step2-family-ref"></strong> você vai desmembrar agora — ou alterne para <strong>Lote</strong> para gerar a fila inteira de uma vez.</p>
+            </div>
+            <div style="display:flex;gap:4px;background:var(--bg-page);padding:4px;border-radius:var(--radius-pill);border:1px solid var(--border-subtle);">
+              <button type="button" id="btn-mode-single" class="nav-btn is-active" style="padding:6px 14px;font-size:0.8rem;" onclick="setStep2Mode('single')">1 Produto</button>
+              <button type="button" id="btn-mode-batch" class="nav-btn" style="padding:6px 14px;font-size:0.8rem;" onclick="setStep2Mode('batch')">Em Lote</button>
+            </div>
+          </div>
+
+          <div class="substep-head">
+            <span class="substep-label"><span class="substep-pill">Passo A</span> <span id="step2-passoa-title">Qual produto você vai desmembrar?</span></span>
+          </div>
+          <div id="product-types-grid" class="product-grid"></div>
+
+          <div id="step2-shape-section">
+            <div class="substep-head" style="margin-top:24px;">
+              <span class="substep-label"><span class="substep-pill">Passo B</span> Escolha o vetor base (Shape) para <span id="selected-product-label" style="color:var(--clio-orange);">Lancheira</span></span>
+            </div>
+            <div id="step2-shapes-grid" class="shapes-grid"></div>
+          </div>
+
+          <div id="step2-batch-shapes-section" style="display:none;">
+            <div class="substep-head" style="margin-top:24px;">
+              <span class="substep-label"><span class="substep-pill">Passo B</span> Escolha o Shape de cada item do lote</span>
+            </div>
+            <div id="step2-batch-shapes-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;"></div>
+          </div>
+
+          <div class="step-footer">
+            <div class="step-footer__left">
+              <button type="button" class="btn btn--ghost" onclick="goStep(1)">← Voltar para Ficha Mãe</button>
+              <span class="step-footer__context" id="step2-footer-context"></span>
+            </div>
+            <div class="step-footer__right">
+              <button type="button" id="btn-step2-continue" class="btn btn--primary btn--lg" onclick="handleStep2Continue()">
+                Preencher Ficha e Ir para Editor →
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===============================================================
+             STEP 3: EDITOR COMPLETO (4 ABAS + FILA DE LOTE + RODAPÉ FIXO)
+             =============================================================== -->
+        <div id="step-3" class="card" style="display:none;">
+          <div id="batch-queue-bar" style="display:none;margin-bottom:16px;padding:12px 14px;background:var(--clio-orange-soft);border:1px solid var(--clio-orange-border);border-radius:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+              <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;color:var(--clio-orange);">Fila de Desmembramento em Lote (clique para alternar)</div>
+              <button type="button" id="btn-generate-batch-all" class="btn btn--dark btn--sm" onclick="attemptGenerateBatch(false)">⚡ Gerar Todas da Fila (.AI + .PDF)</button>
+            </div>
+            <div id="batch-queue-chips" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+            <div id="batch-result-banner" style="display:none;margin-top:10px;padding:10px 12px;background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;font-size:0.82rem;color:#166534;"></div>
+          </div>
+
+          <div class="card__header" style="margin-bottom:14px;">
+            <div>
+              <span class="section-eyebrow">Etapa 3 de 4 • Revisão & Ajustes</span>
+              <h2 class="section-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+                <span id="editor-title">Editando Ficha</span>
+                <span id="editor-version-badge" class="badge badge--orange" style="display:none;"></span>
+              </h2>
+              <p class="section-subtitle">Revise as 4 abas abaixo. As setas já foram posicionadas automaticamente — arraste se precisar de ajuste fino.</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn--outline btn--sm" onclick="runGlossaryCheck()">🌐 Padronizar PT → EN</button>
+            </div>
+          </div>
+
+          <div class="editor-tabs">
+            <button class="editor-tab is-active" data-etab="1" onclick="switchEditorTab(1)">1. Cabeçalho & Setas</button>
+            <button class="editor-tab" data-etab="2" onclick="switchEditorTab(2)">2. Aviamentos & Aplicações <span id="tab-cnt-slots" class="tab-count">0</span></button>
+            <button class="editor-tab" data-etab="3" onclick="switchEditorTab(3)">3. Cores & Zíper Y <span id="tab-cnt-colors" class="tab-count">0</span></button>
+            <button class="editor-tab" data-etab="4" onclick="switchEditorTab(4)">4. Materiais <span id="tab-cnt-mats" class="tab-count">0</span></button>
+          </div>
+
+          <!-- TAB 1 -->
+          <div id="etab-1" class="editor-pane is-active">
+            <div id="header-fields-grid" class="form-grid">
+              <div class="field"><label>Reference:</label><input type="text" id="ed-ref" /></div>
+              <div class="field"><label>Collection:</label><input type="text" id="ed-collection" /></div>
+              <div class="field"><label>Series:</label><input type="text" id="ed-series" /></div>
+              <div class="field" id="wrap-approved-by" style="display:none;"><label>Approved by:</label><input type="text" id="ed-approved-by" placeholder="Nome / Data" /></div>
+
+              <div class="field"><label>Item:</label><input type="text" id="ed-item" /></div>
+              <div class="field"><label>Size:</label><input type="text" id="ed-size" /></div>
+              <div class="field"><label>Date:</label><input type="text" id="ed-date" /></div>
+              <div class="field" id="wrap-sent-to-china" style="display:none;"><label>Sent to china:</label><input type="text" id="ed-sent-to-china" placeholder="Nome / Data" /></div>
+
+              <div class="field"><label>Designer:</label><input type="text" id="ed-designer" /></div>
+              <div class="field" id="wrap-designer-file" style="display:none;"><label>Designer File:</label><input type="text" id="ed-designer-file" /></div>
+              <div class="field"><label>Responsible:</label><input type="text" id="ed-responsible" /></div>
+              <div class="field" id="wrap-mod-date"><label>Modification Date:</label><input type="text" id="ed-mod-date" placeholder="d/m/y" /></div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:24px;flex-wrap:wrap;gap:10px;">
+              <div>
+                <h4>Setas Vinculadas aos Files</h4>
+                <small style="color:var(--text-muted);">Arraste o rótulo ou a ponta da seta diretamente sobre o desenho.</small>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button type="button" class="btn btn--sm btn--dark" id="btn-canvas-p1" onclick="setCalloutPage(1)">Pág. 1: Técnico</button>
+                <button type="button" class="btn btn--sm btn--outline" id="btn-canvas-p2" onclick="setCalloutPage(2)">Pág. 2: Colorido</button>
+                <label class="btn btn--sm btn--outline">
+                  Trocar Desenho
+                  <input type="file" id="canvas-img-upload" accept=".png,.jpg,.jpeg,.webp,.pdf,.ai,.svg" hidden />
+                </label>
+              </div>
+            </div>
+
+            <div class="callout-studio">
+              <div class="callout-stage" id="callout-stage">
+                <img id="callout-stage-img" class="callout-stage__img" src="" alt="Desenho Técnico" />
+                <svg id="callout-stage-svg" class="callout-stage__svg"></svg>
+              </div>
+              <div class="callout-sidebar">
+                <strong style="font-size:0.84rem;color:var(--text-strong);">Inserir Seta Vinculada a um File</strong>
+                <select id="callout-target-select" style="padding:8px 10px;border:1.5px solid var(--border-light);border-radius:9px;background:#fff;font-size:0.82rem;"></select>
+                <button type="button" class="btn btn--dark btn--sm" onclick="addLinkedCallout()">+ Adicionar Seta no Desenho</button>
+                <div style="font-size:0.74rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;margin-top:4px;">Setas ativas nesta página</div>
+                <div id="callout-list" class="callout-list"></div>
+                <button type="button" class="btn btn--outline btn--sm" style="margin-top:auto;" onclick="saveCurrentShapeAnchors()">💾 Salvar posições neste Shape</button>
+              </div>
+            </div>
+
+            <div class="form-grid form-grid--2" style="margin-top:22px;">
+              <div class="field">
+                <label>Observation (Página 1)</label>
+                <textarea id="ed-p1-obs" rows="3" placeholder="Observações gerais da página 1..."></textarea>
+              </div>
+              <div class="field">
+                <label>Similar Sample (Foto de Referência)</label>
+                <div style="display:flex;gap:12px;align-items:center;">
+                  <div style="width:82px;height:82px;border:1px solid var(--border-light);border-radius:10px;background:#fff;padding:6px;display:grid;place-items:center;">
+                    <img id="ed-similar-img" src="" alt="" style="max-width:70px;max-height:70px;object-fit:contain;" />
+                  </div>
+                  <label class="btn btn--outline btn--sm">
+                    Subir Similar Sample
+                    <input type="file" id="similar-sample-upload" accept=".png,.jpg,.jpeg,.webp,.pdf,.ai" hidden />
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2 -->
+          <div id="etab-2" class="editor-pane">
+            <h4 style="margin-bottom:10px;">Página 1 — Aviamentos & Detalhes</h4>
+            <div id="p1-slots-grid" class="slots-grid"></div>
+
+            <h4 style="margin:26px 0 10px;">Página 2 — Aplicações</h4>
+            <div id="p2-apps-grid" class="slots-grid"></div>
+
+            <div class="form-grid form-grid--2" style="margin-top:20px;">
+              <div class="field">
+                <label>Observation (Página 2)</label>
+                <textarea id="ed-p2-obs" rows="3"></textarea>
+              </div>
+              <div class="field">
+                <label>Imagem da Observação (Página 2)</label>
+                <div style="display:flex;gap:12px;align-items:center;">
+                  <div style="width:76px;height:76px;border:1px solid var(--border-light);border-radius:10px;background:#fff;padding:6px;display:grid;place-items:center;">
+                    <img id="ed-p2-obs-img" src="" alt="" style="max-width:64px;max-height:64px;object-fit:contain;" />
+                  </div>
+                  <label class="btn btn--outline btn--sm">
+                    Trocar Imagem
+                    <input type="file" id="p2-obs-img-upload" accept=".png,.jpg,.jpeg,.webp" hidden />
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3 -->
+          <div id="etab-3" class="editor-pane">
+            <p class="section-subtitle" style="margin-bottom:16px;">Edite livremente os Pantones e descrições. O ícone <strong>Y</strong> do zíper acompanha automaticamente as cores selecionadas.</p>
+            <div id="colorways-grid" class="colorways-grid"></div>
+          </div>
+
+          <!-- TAB 4 -->
+          <div id="etab-4" class="editor-pane">
+            <p class="section-subtitle" style="margin-bottom:16px;">Desative materiais que não se aplicam ao produto. As letras (<strong>A, B, C…</strong>) e o total de páginas se ajustam automaticamente.</p>
+            <div id="materials-list" class="materials-list"></div>
+          </div>
+
+          <!-- RODAPÉ FIXO ÚNICO DA ETAPA 3 -->
+          <div class="step-footer">
+            <div class="step-footer__left">
+              <button type="button" class="btn btn--ghost" onclick="goStep(2)">← Trocar Produto</button>
+              <button type="button" id="btn-next-editor-tab" class="btn btn--outline btn--sm" onclick="nextEditorTab()">Próxima aba →</button>
+            </div>
+            <div class="step-footer__right">
+              <button type="button" class="btn btn--outline" onclick="openLivePreview()">
+                👁 Pré-visualizar Ficha
+              </button>
+              <button type="button" class="btn btn--primary btn--lg" onclick="attemptGenerateSheet(false)">
+                Validar e Gerar Ficha →
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===============================================================
+             STEP 4: EXPORTAR E PRÓXIMO DESMEMBRAMENTO
+             =============================================================== -->
+        <div id="step-4" class="card" style="display:none;">
+          <div class="card__header">
+            <div>
+              <span class="section-eyebrow">Etapa 4 de 4 • Concluído</span>
+              <h2 class="section-title" id="export-title">Ficha Gerada!</h2>
+              <p class="section-subtitle" id="export-subtitle"></p>
+            </div>
+          </div>
+
+          <div class="export-hero">
+            <iframe id="export-pdf-preview" class="pdf-iframe" src=""></iframe>
+            <div>
+              <div class="card" style="padding:22px;background:var(--bg-subtle);box-shadow:none;">
+                <h4 style="margin-bottom:4px;">Arquivos Prontos para Download</h4>
+                <p style="font-size:0.83rem;color:var(--text-muted);margin:0;">Os arquivos são 100% vetoriais e editáveis no Adobe Illustrator.</p>
+                <div class="download-stack">
+                  <a id="dl-ai" class="btn btn--primary" href="#" download>Baixar Arquivo .AI (Illustrator)</a>
+                  <a id="dl-pdf" class="btn btn--dark" href="#" download>Baixar PDF Editável</a>
+                  <a id="dl-files-zip" class="btn btn--outline" href="#" download>Baixar Pasta files/ com Medidas (.ZIP)</a>
+                  <a id="dl-zip" class="btn btn--outline" href="#" download>Baixar Família Completa (.ZIP)</a>
+                </div>
+                <div id="export-drive-status" style="margin-top:16px;padding:12px;border-radius:10px;background:#fff;border:1px solid var(--border-subtle);font-size:0.8rem;"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-footer">
+            <div class="step-footer__left">
+              <button type="button" class="btn btn--ghost" onclick="goStep(3)">← Voltar e Ajustar Ficha</button>
+              <button type="button" class="btn btn--outline btn--sm" onclick="switchView('families')">Ver Todas as Famílias</button>
+            </div>
+            <div class="step-footer__right">
+              <button type="button" id="btn-step4-next" class="btn btn--primary btn--lg" onclick="handleStep4Next()">
+                + Desmembrar Próximo Produto →
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           VIEW 2: FAMÍLIAS
+           =================================================================== -->
+      <section id="view-families" class="view-panel">
+        <div class="card">
+          <div class="card__header">
+            <div>
+              <span class="section-eyebrow">Pastas & Arquivos</span>
+              <h2 class="section-title">Famílias de Referência</h2>
+              <p class="section-subtitle">Estrutura automática por família: pasta <code>AV02</code> com <code>AV02.1</code>, <code>AV02.2</code>, <code>AV02.3</code> e a pasta <code>files/</code> com assets e medidas.</p>
+            </div>
+            <button class="btn btn--primary" onclick="switchView('wizard'); goStep(1);">+ Nova Família</button>
+          </div>
+          <div id="families-container"></div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           VIEW 3: BIBLIOTECA & REGRAS (SHAPES, ASSETS, MATERIAIS, REGRAS)
+           =================================================================== -->
+      <section id="view-shapes" class="view-panel">
+        <div class="card">
+          <div class="card__header" style="margin-bottom:14px;">
+            <div>
+              <span class="section-eyebrow">Inteligência & Padrões Clio</span>
+              <h2 class="section-title">Biblioteca & Regras Automáticas</h2>
+              <p class="section-subtitle">Configure shapes, assets fixos, fotos de materiais e regras por produto uma única vez para que as fichas já nasçam prontas.</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <label class="btn btn--outline">
+                ⚡ Importar Shapes de Fichas (.AI/.PDF)
+                <input id="extract-shapes-input" type="file" accept=".ai,.pdf" multiple hidden />
+              </label>
+              <button class="btn btn--primary" onclick="openUploadShapeModal()">+ Cadastrar Shape</button>
+            </div>
+          </div>
+
+          <div class="editor-tabs">
+            <button class="editor-tab is-active" data-libtab="shapes" onclick="switchLibTab('shapes')">1. Shapes (.AI / .SVG)</button>
+            <button class="editor-tab" data-libtab="defaults" onclick="switchLibTab('defaults')">2. Assets Padrão</button>
+            <button class="editor-tab" data-libtab="materials" onclick="switchLibTab('materials')">3. Biblioteca de Materiais</button>
+            <button class="editor-tab" data-libtab="rules" onclick="switchLibTab('rules')">4. Regras por Produto</button>
+          </div>
+
+          <!-- LIB TAB 1: SHAPES -->
+          <div id="libtab-shapes" class="editor-pane is-active">
+            <div style="background:var(--bg-subtle);border:1px solid var(--border-subtle);border-radius:10px;padding:10px 14px;margin-bottom:16px;font-size:0.8rem;color:var(--text-secondary);">
+              <strong>Dica para coloração automática por peça:</strong> se você nomear as camadas/grupos do SVG no Illustrator como <code>CORPO</code>, <code>BOLSO</code>, <code>ALCA</code>, <code>ZIPER</code> ou <code>DETALHE</code>, o sistema pinta cada parte exatamente no Pantone correspondente da Página 3!
+            </div>
+            <div id="library-shapes-grid" class="shapes-grid"></div>
+          </div>
+
+          <!-- LIB TAB 2: ASSETS PADRÃO -->
+          <div id="libtab-defaults" class="editor-pane">
+            <form id="default-asset-form" class="form-grid" style="background:var(--bg-subtle);padding:16px;border-radius:12px;margin-bottom:18px;">
+              <div class="field"><label>Produto</label><select id="da-product-type"></select></div>
+              <div class="field">
+                <label>Quadro (Código)</label>
+                <select id="da-slot-code">
+                  <option value="05">05 (Ex: Thermal Linning / Interior / Trolley)</option>
+                  <option value="06">06 (Ex: Fole / Linning / Handle)</option>
+                  <option value="07">07 (Ex: Plastic Buckle)</option>
+                  <option value="04">04 (Ex: Inverted Zipper)</option>
+                </select>
+              </div>
+              <div class="field"><label>Título do Quadro</label><input type="text" id="da-title" required placeholder="Ex: FOLE (POLYESTER)" /></div>
+              <div class="field"><label>Medida (Opcional)</label><input type="text" id="da-dimensions" placeholder="Ex: 22 x 16 cm" /></div>
+              <div class="field"><label>Arquivo (.AI, .PDF, .SVG, .PNG)</label><input type="file" id="da-file" accept=".ai,.pdf,.svg,.png,.jpg,.jpeg,.webp" required /></div>
+              <div class="field" style="display:flex;align-items:flex-end;">
+                <button type="submit" class="btn btn--primary" style="width:100%;">+ Salvar Asset Padrão</button>
+              </div>
+            </form>
+            <div id="default-assets-grid" class="files-grid"></div>
+          </div>
+
+          <!-- LIB TAB 3: BIBLIOTECA DE MATERIAIS -->
+          <div id="libtab-materials" class="editor-pane">
+            <p class="section-subtitle" style="margin-bottom:14px;">Cadastre fotos oficiais dos tecidos/materiais mais usados (ex: <strong>CRINKLE</strong>, <strong>POLIESTER 600D</strong>, <strong>PU</strong>, <strong>DOUBLE MESH</strong>). Quando uma ficha mãe não trouxer fotos na Página 4, o sistema preenche automaticamente.</p>
+            <form id="material-lib-form" class="form-grid" style="background:var(--bg-subtle);padding:16px;border-radius:12px;margin-bottom:18px;">
+              <div class="field"><label>Nome do Material</label><input type="text" id="ml-name" required placeholder="Ex: POLIESTER 600D" /></div>
+              <div class="field"><label>Palavras-chave (opcional, vírgula)</label><input type="text" id="ml-keywords" placeholder="Ex: 600D, POLYESTER 600D" /></div>
+              <div class="field"><label>Foto de Referência</label><input type="file" id="ml-file" accept=".png,.jpg,.jpeg,.webp,.pdf,.ai" required /></div>
+              <div class="field"><button type="submit" class="btn btn--primary">+ Salvar Material na Biblioteca</button></div>
+            </form>
+            <div id="material-library-grid" class="files-grid"></div>
+          </div>
+
+          <!-- LIB TAB 4: REGRAS POR PRODUTO -->
+          <div id="libtab-rules" class="editor-pane">
+            <p class="section-subtitle" style="margin-bottom:16px;">Defina o que deve ser marcado com <strong>X</strong> automaticamente, quais materiais remover, a proporção sugerida de medidas e o nome que substitui <code>BACKPACK</code> na Página 3.</p>
+            <div id="product-rules-list" style="display:flex;flex-direction:column;gap:14px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           VIEW 4: USUÁRIOS (ADMIN)
+           =================================================================== -->
+      <section id="view-users" class="view-panel">
+        <div class="card">
+          <div class="card__header">
+            <div>
+              <span class="section-eyebrow">Administração</span>
+              <h2 class="section-title">Usuários da Plataforma</h2>
+              <p class="section-subtitle">Gerencie os logins da equipe através da conta <strong>admin</strong> (padrão inicial: <code>admin</code> / <code>clio2026</code>).</p>
+            </div>
+            <button class="btn btn--outline btn--sm" onclick="openLoginModal()">Trocar Conta</button>
+          </div>
+
+          <div id="admin-users-panel" style="display:none;">
+            <form id="create-user-form" class="form-grid" style="background:var(--bg-subtle);padding:16px;border-radius:12px;margin-bottom:20px;">
+              <div class="field"><label>Usuário</label><input type="text" id="nu-username" required placeholder="ex: paulo.s" /></div>
+              <div class="field"><label>Nome Completo</label><input type="text" id="nu-fullname" required placeholder="ex: Paulo Saracchini" /></div>
+              <div class="field"><label>E-mail</label><input type="email" id="nu-email" placeholder="paulo@cliostyle.com.br" /></div>
+              <div class="field"><label>Senha</label><input type="password" id="nu-password" required placeholder="Mín. 4 caracteres" /></div>
+              <div class="field">
+                <label>Perfil</label>
+                <select id="nu-role"><option value="designer">Designer</option><option value="admin">Administrador</option></select>
+              </div>
+              <div class="field" style="display:flex;align-items:flex-end;">
+                <button type="submit" class="btn btn--primary" style="width:100%;">+ Criar Usuário</button>
+              </div>
+            </form>
+            <table class="data-table">
+              <thead><tr><th>Usuário</th><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Status</th><th>Ação</th></tr></thead>
+              <tbody id="users-table-body"></tbody>
+            </table>
+          </div>
+
+          <div id="admin-locked-msg" style="padding:28px;text-align:center;background:var(--clio-orange-soft);border-radius:14px;">
+            <p style="margin:0 0 12px;font-weight:600;color:var(--text-dark);">Entre com o usuário <strong>admin</strong> para cadastrar novos acessos.</p>
+            <button class="btn btn--primary" onclick="openLoginModal()">Fazer Login</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           VIEW 5: GOOGLE DRIVE
+           =================================================================== -->
+      <section id="view-drive" class="view-panel">
+        <div class="card">
+          <div class="card__header">
+            <div>
+              <span class="section-eyebrow">Backup & Registro</span>
+              <h2 class="section-title">Integração com Google Drive</h2>
+              <p class="section-subtitle">Os arquivos são sempre liberados para download imediato e espelhados na pasta do Google Drive configurada.</p>
+            </div>
+          </div>
+          <div id="drive-status-box" style="padding:18px;border-radius:14px;background:var(--bg-subtle);margin-bottom:20px;"></div>
+          <form id="drive-config-form" class="form-grid form-grid--2">
+            <div class="field"><label>Link ou ID da Pasta</label><input type="text" id="drive-folder-input" /></div>
+            <div class="field"><label>Credenciais Service Account (.JSON)</label><input type="file" id="drive-creds-input" accept=".json" /></div>
+            <div><button type="submit" class="btn btn--primary">Salvar Configurações</button></div>
+          </form>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- MODAL: VALIDAÇÃO / DÚVIDAS -->
+  <div id="warnings-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;">
+        <div>
+          <span class="section-eyebrow">Validação de Diretriz</span>
+          <h3 style="font-size:1.25rem;">Pontos para confirmar antes de gerar</h3>
+          <p style="margin:4px 0 0;font-size:0.84rem;color:var(--text-muted);">O arquivo não foi gerado ainda. Resolva os pontos abaixo ou ignore para gerar mesmo assim.</p>
+        </div>
+        <button class="btn btn--ghost btn--sm" onclick="closeWarningsModal()">✕</button>
+      </div>
+      <div id="warnings-list"></div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px;border-top:1px solid var(--border-subtle);padding-top:14px;">
+        <button class="btn btn--outline" onclick="closeWarningsModal()">Voltar ao Editor</button>
+        <button class="btn btn--primary" onclick="ignoreAndGenerate()">Ignorar e Gerar Arquivo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: UPLOAD / EDITAR SHAPE -->
+  <div id="shape-modal" class="modal-backdrop">
+    <div class="modal-box modal-box--sm">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+        <h3 id="shape-modal-title">Carregar Novo Shape</h3>
+        <button class="btn btn--ghost btn--sm" onclick="closeUploadShapeModal()">✕</button>
+      </div>
+      <form id="upload-shape-form" style="display:flex;flex-direction:column;gap:14px;">
+        <input type="hidden" id="shape-edit-id" value="" />
+        <div id="shape-edit-preview-wrap" style="display:none;text-align:center;padding:10px;border:1px solid var(--border-subtle);border-radius:10px;background:var(--bg-subtle);">
+          <img id="shape-edit-preview-img" src="" alt="Preview atual" style="max-height:110px;margin:0 auto;object-fit:contain;" />
+          <small style="display:block;margin-top:6px;color:var(--text-muted);">Imagem atual (deixe o arquivo em branco para manter)</small>
+        </div>
+        <div class="field"><label>Nome do Shape</label><input type="text" id="shape-name-input" required placeholder="Ex: Lancheira Térmica 2028" /></div>
+        <div class="field"><label>Tipo de Produto</label><select id="shape-type-select"></select></div>
+        <div class="field"><label id="shape-file-label">Arquivo (.AI, .PDF, .SVG ou .PNG)</label><input type="file" id="shape-file-input" accept=".ai,.pdf,.svg,.png,.jpg,.jpeg" required /></div>
+        <button type="submit" id="shape-submit-btn" class="btn btn--primary">Salvar no Banco</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: LOGIN -->
+  <div id="login-modal" class="modal-backdrop">
+    <div class="modal-box modal-box--sm">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <h3>Entrar</h3>
+        <button class="btn btn--ghost btn--sm" onclick="closeLoginModal()">✕</button>
+      </div>
+      <form id="login-form" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="field"><label>Usuário</label><input type="text" id="login-user" required placeholder="admin" /></div>
+        <div class="field"><label>Senha</label><input type="password" id="login-pass" required placeholder="••••••••" /></div>
+        <p style="font-size:0.78rem;color:var(--text-muted);margin:0;">Admin inicial: <code>admin</code> / <code>clio2026</code></p>
+        <div style="display:flex;gap:10px;margin-top:6px;">
+          <button type="submit" class="btn btn--primary" style="flex:1;">Entrar</button>
+          <button type="button" id="btn-logout" class="btn btn--outline" style="display:none;" onclick="doLogout()">Sair</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: PRÉ-VISUALIZAÇÃO AO VIVO DA FICHA -->
+  <div id="preview-sheet-modal" class="modal-backdrop">
+    <div class="modal-box" style="max-width:960px;width:95%;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div>
+          <span class="section-eyebrow">Pré-visualização Ao Vivo</span>
+          <h3 id="preview-modal-title" style="font-size:1.2rem;">Conferência Visual da Ficha</h3>
+        </div>
+        <button class="btn btn--ghost btn--sm" onclick="closeLivePreview()">✕</button>
+      </div>
+      <iframe id="live-preview-iframe" style="width:100%;height:70vh;border:1px solid var(--border-subtle);border-radius:10px;background:#f4f4f5;" src=""></iframe>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;border-top:1px solid var(--border-subtle);padding-top:12px;">
+        <button class="btn btn--outline" onclick="closeLivePreview()">Continuar Editando</button>
+        <button class="btn btn--primary" onclick="closeLivePreview(); attemptGenerateSheet(false);">Validar e Gerar Ficha →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: GLOSSÁRIO PT -> EN -->
+  <div id="glossary-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;">
+        <div>
+          <span class="section-eyebrow">Padronização China (PT → EN)</span>
+          <h3 style="font-size:1.2rem;">Termos em Português Detectados</h3>
+          <p style="margin:4px 0 0;font-size:0.84rem;color:var(--text-muted);">Revise as traduções técnicas sugeridas antes de aplicar na ficha.</p>
+        </div>
+        <button class="btn btn--ghost btn--sm" onclick="closeGlossaryModal()">✕</button>
+      </div>
+      <div id="glossary-changes-list" style="max-height:50vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;border-top:1px solid var(--border-subtle);padding-top:12px;">
+        <button class="btn btn--outline" onclick="closeGlossaryModal()">Cancelar</button>
+        <button id="btn-apply-glossary" class="btn btn--primary" onclick="applyGlossaryTranslations()">Aplicar Traduções</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: HISTÓRICO DE VERSÕES (ENVIO 01, ENVIO 02...) -->
+  <div id="versions-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;">
+        <div>
+          <span class="section-eyebrow">Histórico de Envios</span>
+          <h3 id="versions-modal-title" style="font-size:1.2rem;">Revisões da Ficha</h3>
+          <p style="margin:4px 0 0;font-size:0.84rem;color:var(--text-muted);">Cada geração arquiva uma versão imutável e atualiza automaticamente a <code>Modification Date</code>.</p>
+        </div>
+        <button class="btn btn--ghost btn--sm" onclick="closeVersionsModal()">✕</button>
+      </div>
+      <div id="versions-list" style="max-height:55vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;"></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;border-top:1px solid var(--border-subtle);padding-top:12px;">
+        <button class="btn btn--outline" onclick="closeVersionsModal()">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ALERTAS DO LOTE -->
+  <div id="batch-warnings-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;">
+        <div>
+          <span class="section-eyebrow">Validação do Lote</span>
+          <h3 style="font-size:1.2rem;">Pontos encontrados na fila do lote</h3>
+          <p style="margin:4px 0 0;font-size:0.84rem;color:var(--text-muted);">Você pode revisar cada ficha individualmente ou ignorar estes avisos e gerar todo o lote agora.</p>
+        </div>
+        <button class="btn btn--ghost btn--sm" onclick="closeBatchWarningsModal()">✕</button>
+      </div>
+      <div id="batch-warnings-list" style="max-height:50vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;border-top:1px solid var(--border-subtle);padding-top:12px;">
+        <button class="btn btn--outline" onclick="closeBatchWarningsModal()">Voltar e Revisar</button>
+        <button class="btn btn--primary" onclick="attemptGenerateBatch(true)">Ignorar Alertas e Gerar Todas</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js?v=20261202d"></script>
+</body>
+</html>
