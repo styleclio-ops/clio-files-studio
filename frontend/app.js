@@ -973,7 +973,12 @@ async function openBatchQueueItem(sheetId) {
   try {
     const res = await fetch(`/api/sheets/${sheetId}`);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Erro ao carregar ficha da fila.');
+    if (!res.ok) {
+      if (res.status === 404) {
+        throw new Error('Ficha não encontrada — o servidor pode ter sido reiniciado/atualizado. Recarregue a página (Cmd+Shift+R) e suba a ficha novamente.');
+      }
+      throw new Error(data.detail || 'Erro ao carregar ficha da fila.');
+    }
     state.activeBatchSheetId = sheetId;
     state.activeSheetVersionNum = data.status === 'generated' ? (data.version_num || 1) : 0;
     state.sheet = data.sheet;
