@@ -6,6 +6,7 @@ Parser de Ficha Mãe (.pdf e .ai PDF-compatible) otimizado para alta velocidade.
 - Calcula dimensões físicas reais (em cm) de files originais (.ai, .pdf, .svg, .png) enviados pelo usuário.
 """
 
+import gc
 import re
 import uuid
 from pathlib import Path
@@ -260,6 +261,7 @@ def _is_slot_crossed_out_fast(
         return True
 
     # Verifica visualmente na imagem renderizada se há conteúdo real (vetor complexo, pattern ou XObject)
+    # ou se há apenas um 'X' diagonal desenhado (usado também quando drawings=[] em arquivos .AI > 15MB!)
     if pil_page is not None and page is not None and inner.width > 12 and inner.height > 12:
         sx = pil_page.width / page.rect.width
         sy = pil_page.height / page.rect.height
@@ -269,8 +271,24 @@ def _is_slot_crossed_out_fast(
         y1 = min(pil_page.height, int(round(inner.y1 * sy)))
         if x1 - x0 > 8 and y1 - y0 > 8:
             sub = pil_page.crop((x0, y0, x1, y1)).convert("L")
-            dark_px = sum(1 for p in sub.getdata() if p < 242)
-            ratio = dark_px / max(1, sub.width * sub.height)
+            sw, sh = sub.size
+            px = sub.load()
+            dark_total = 0
+            diag_hits = 0
+            # Amostragem rápida (step=2) para ser instantâneo mesmo em dezenas de quadros
+            for yy in range(0, sh, 2):
+                for xx in range(0, sw, 2):
+                    if px[xx, yy] < 240:
+                        dark_total += 1
+                        nx = xx / max(1, sw - 1)
+                        ny = yy / max(1, sh - 1)
+                        if abs(nx - ny) < 0.08 or abs(nx - (1.0 - ny)) < 0.08:
+                            diag_hits += 1
+            sampled_total = max(1, ((sw + 1) // 2) * ((sh + 1) // 2))
+            ratio = dark_total / sampled_total
+            # Se praticamente todos os pixels escuros estão apenas nas duas diagonais -> é um X!
+            if not drawings and dark_total > 15 and (diag_hits / max(1, dark_total)) > 0.78 and ratio < 0.14:
+                return True
             if ratio > 0.008:
                 return False
 
@@ -703,12 +721,16 @@ def parse_mother_file(file_path: Path, session_id: Optional[str] = None) -> Dict
     sx = p1.rect.width / 595.28
     sy = p1.rect.height / 841.89
 
+    # Adapta DPI e evita get_drawings() em arquivos .AI pesados (>15MB) para não estourar RAM/CPU na nuvem!
+    file_size = file_path.stat().st_size if file_path.exists() else 0
+    is_heavy = file_size > 15 * 1024 * 1024
+    page_dpi = 120 if file_size > 40 * 1024 * 1024 else RENDER_DPI
+
     # Render page 1 ONCE in RAM and cache drawings/images/words ONCE!
-    pil_p1 = _page_to_pil(p1, dpi=RENDER_DPI)
+    pil_p1 = _page_to_pil(p1, dpi=page_dpi)
     p1_words = p1.get_text("words")
     p1_img_bboxes = [fitz.Rect(i["bbox"]) for i in p1.get_image_info(xrefs=True)]
-    # Cap drawings scan only if vector count is reasonable; fallback safely
-    p1_drawings = p1.get_drawings()
+    p1_drawings = [] if is_heavy else p1.get_drawings()
 
     clio_logo_path = ASSETS_DIR / "clio_logo.png"
     header = _extract_header(p1)
@@ -766,6 +788,11 @@ def parse_mother_file(file_path: Path, session_id: Optional[str] = None) -> Dict
     p1_obs_w = next((w for w in p1_words if w[1] > 550 * sy and w[4].strip().upper().startswith("OBSERVATION")), None)
     p1_obs = _words_in_rect(p1_words, fitz.Rect(p1_obs_w[0], p1_obs_w[3] + 2, p1_obs_w[0] + 280 * sx, 806 * sy)) if p1_obs_w else ""
 
+    # Libera bitmap da Página 1 antes de renderizar páginas seguintes (essencial em containers de 512MB RAM!)
+    del pil_p1
+    del p1_drawings
+    gc.collect()
+
     materials = _extract_materials_list(p1)
     _extract_material_images(doc, materials, out_dir)
 
@@ -776,10 +803,10 @@ def parse_mother_file(file_path: Path, session_id: Optional[str] = None) -> Dict
     p2_obs_img = ""
     if len(doc) >= 2:
         p2 = doc[1]
-        pil_p2 = _page_to_pil(p2, dpi=RENDER_DPI)
+        pil_p2 = _page_to_pil(p2, dpi=page_dpi)
         p2_words = p2.get_text("words")
         p2_img_bboxes = [fitz.Rect(i["bbox"]) for i in p2.get_image_info(xrefs=True)]
-        p2_drawings = p2.get_drawings()
+        p2_drawings = [] if is_heavy else p2.get_drawings()
 
         app_bar_y = 403 * sy
         for w in p2_words:
@@ -813,10 +840,14 @@ def parse_mother_file(file_path: Path, session_id: Optional[str] = None) -> Dict
             if not (ib & obs_rect).is_empty and ib.width > 20:
                 p2_obs_img = _crop_pil_from_pt(pil_p2, p2, ib, out_dir / "p2_obs_img.png", trim=True)
                 break
+        del pil_p2
+        del p2_drawings
+        gc.collect()
 
     colors_data = {"colorways": []}
     if len(doc) >= 3:
         colors_data = _extract_colors(doc[2], out_dir)
+        gc.collect()
 
     page_count = len(doc)
     doc.close()
@@ -943,12 +974,14 @@ def render_shape_preview(file_path: Path, preview_out: Path) -> str:
         raise ValueError(f"Formato não suportado: {ext}")
 
 
-def _detect_outer_frame_and_strip(page: fitz.Page, pil_img: Image.Image) -> Optional[fitz.Rect]:
+def _detect_outer_frame_and_strip(page: fitz.Page, pil_img: Image.Image, file_size_bytes: int = 0) -> Optional[fitz.Rect]:
     """
     Detecta se a prancheta possui uma moldura retangular externa (ex: prancha Clio com borda preta
     e logo Clio no canto superior esquerdo, mesmo sem cabeçalho REFERENCE/ITEM).
     Se encontrar, retorna o retângulo interno limpo (excluindo a moldura e o canto do logo Clio).
     """
+    if file_size_bytes > 15 * 1024 * 1024:
+        return None
     rect = page.cropbox or page.rect
     drawings = page.get_drawings()
 
@@ -1084,7 +1117,9 @@ def inspect_file_asset(file_path: Path, preview_out: Path) -> Dict[str, Any]:
             or ("COLLECTION:" in page_text_up and "PAGE:" in page_text_up)
         )
 
-        pil_full = _page_to_pil(page, dpi=200)
+        file_sz = file_path.stat().st_size if file_path.exists() else 0
+        inspect_dpi = 140 if file_sz > 15 * 1024 * 1024 else 180
+        pil_full = _page_to_pil(page, dpi=inspect_dpi)
         if is_wrapped_in_sheet:
             # Remove cabeçalho superior (~12.5% da altura ou y < 106pt), rodapé preto (~4%) e moldura lateral
             top_cut_pt = min(rect.height * 0.13, 106.0)
@@ -1114,7 +1149,7 @@ def inspect_file_asset(file_path: Path, preview_out: Path) -> Dict[str, Any]:
             source_clip = _tight_content_clip_pt(pil_full, page, search_rect=content_rect, margin_pt=4.0)
         else:
             # Verifica se há moldura externa + logo Clio no canto superior esquerdo (prancha de file Clio!)
-            frame_info = _detect_outer_frame_and_strip(page, pil_full)
+            frame_info = _detect_outer_frame_and_strip(page, pil_full, file_size_bytes=file_sz)
             if frame_info is not None:
                 inner_rect, logo_y1 = frame_info
                 ignore_tl = (rect.x0 + rect.width * 0.22, logo_y1) if logo_y1 else (rect.x0 + rect.width * 0.18, rect.y0 + rect.height * 0.22)

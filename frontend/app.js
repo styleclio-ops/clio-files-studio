@@ -326,44 +326,98 @@ function submitMotherAndFiles() {
     toast('Selecione a Ficha Mãe (.pdf ou .ai) primeiro.');
     return;
   }
-  const fd = new FormData();
-  fd.append('file', state.queuedMotherFile);
-  for (const ef of state.queuedExtraFiles) {
-    fd.append('extra_files', ef);
+  const procBtn = document.getElementById('btn-process-mother');
+  if (procBtn) {
+    procBtn.disabled = true;
+    procBtn.textContent = 'Processando...';
   }
 
-  setProgress(true, 10, `Enviando ${state.queuedMotherFile.name}...`);
+  // Envia primeiro SOMENTE a Ficha Mãe (evita timeout e estouro de RAM em .AI pesados)
+  // e depois envia cada File Original sequencialmente com progresso real!
+  const extrasToUpload = [...state.queuedExtraFiles];
+  const fd = new FormData();
+  fd.append('file', state.queuedMotherFile);
+
+  const hasExtras = extrasToUpload.length > 0;
+  setProgress(true, 6, `Enviando ${state.queuedMotherFile.name}...`);
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/families/upload-mother', true);
   if (state.token) xhr.setRequestHeader('Authorization', `Bearer ${state.token}`);
 
+  const restoreBtn = () => {
+    if (procBtn) {
+      procBtn.disabled = false;
+      procBtn.textContent = 'Processar Ficha Mãe →';
+    }
+  };
+
   xhr.upload.onprogress = (e) => {
     if (e.lengthComputable) {
-      const pct = Math.min(65, (e.loaded / e.total) * 65);
-      setProgress(true, pct, `Enviando arquivos (${Math.round((e.loaded / e.total) * 100)}%)...`);
+      const pct = Math.min(60, (e.loaded / e.total) * 60);
+      setProgress(true, pct, `Enviando Ficha Mãe (${Math.round((e.loaded / e.total) * 100)}%)...`);
     }
   };
   xhr.upload.onload = () => {
-    setProgress(true, 75, 'Extraindo cabeçalho, quadros e pasta files/...');
+    setProgress(true, 70, 'Extraindo cabeçalho, quadros e cores da Ficha Mãe...');
   };
-  xhr.onload = () => {
-    setProgress(false);
+  xhr.onload = async () => {
     try {
-      const data = JSON.parse(xhr.responseText);
-      if (xhr.status >= 200 && xhr.status < 300) {
-        state.queuedExtraFiles = [];
-        renderQueuedExtras();
-        applyMotherResult(data);
-      } else {
-        toast(data.detail || 'Erro ao processar Ficha Mãe.');
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch {}
+
+      if (xhr.status < 200 || xhr.status >= 300 || !data) {
+        setProgress(false);
+        restoreBtn();
+        if (xhr.status === 413) {
+          toast('Arquivo excedeu o limite do servidor (413). Reduza o tamanho ou suba sem embeds pesados.');
+        } else if (xhr.status === 502 || xhr.status === 503 || xhr.status === 504) {
+          toast(`Servidor demorou ou reiniciou por memória (${xhr.status}). Em .AI > 100 MB, prefira instância com 2 GB RAM no Render ou salve sem compatibilidade pesada.`);
+        } else {
+          toast((data && data.detail) || `Erro ao processar Ficha Mãe (HTTP ${xhr.status}).`);
+        }
+        return;
       }
-    } catch {
-      toast('Erro inesperado ao processar arquivo.');
+
+      // Se houver Files Originais na fila, envia um por um com progresso real (75% -> 98%)!
+      let latestMotherData = data.mother_data;
+      if (hasExtras) {
+        for (let i = 0; i < extrasToUpload.length; i++) {
+          const ef = extrasToUpload[i];
+          const stepPct = 74 + Math.round(((i + 0.5) / extrasToUpload.length) * 24);
+          setProgress(true, stepPct, `Anexando file ${i + 1} de ${extrasToUpload.length}: ${ef.name}...`);
+          try {
+            const efd = new FormData();
+            efd.append('extra_files', ef);
+            const r = await fetch(`/api/families/${data.family_id}/upload-files`, {
+              method: 'POST',
+              headers: apiHeaders(),
+              body: efd,
+            });
+            if (r.ok) {
+              const ed = await r.json();
+              if (ed.mother_data) latestMotherData = ed.mother_data;
+            }
+          } catch {}
+        }
+        data.mother_data = latestMotherData;
+      }
+
+      setProgress(true, 100, 'Concluído!');
+      setTimeout(() => setProgress(false), 300);
+      restoreBtn();
+      state.queuedExtraFiles = [];
+      renderQueuedExtras();
+      applyMotherResult(data);
+    } catch (err) {
+      setProgress(false);
+      restoreBtn();
+      toast(err.message || 'Erro inesperado ao processar arquivo.');
     }
   };
   xhr.onerror = () => {
     setProgress(false);
-    toast('Falha de conexão durante o upload.');
+    restoreBtn();
+    toast('Falha de conexão durante o upload. Se o arquivo for > 100 MB no plano Free do Render, a memória pode ter reiniciado o container.');
   };
   xhr.send(fd);
 }

@@ -12,6 +12,7 @@ Gerencia:
 """
 
 import copy
+import gc
 import json
 import re
 import shutil
@@ -846,7 +847,12 @@ def _register_mother_family(
     mother_dir.mkdir(parents=True, exist_ok=True)
     stored_mother_path = mother_dir / original_filename
     if file_path.resolve() != stored_mother_path.resolve():
-        shutil.copy2(file_path, stored_mother_path)
+        # Move em vez de duplicar quando o arquivo temporário veio de UPLOADS_DIR (economiza 135+ MB em disco!)
+        if UPLOADS_DIR.resolve() in file_path.resolve().parents:
+            shutil.move(str(file_path), str(stored_mother_path))
+        else:
+            shutil.copy2(file_path, stored_mother_path)
+    gc.collect()
 
     # Attach any original files uploaded alongside the mother sheet
     uploaded_originals_report = []
