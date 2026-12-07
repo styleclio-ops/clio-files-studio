@@ -130,6 +130,8 @@ def _serialize_sheet_for_client(data: Dict[str, Any]) -> Dict[str, Any]:
     for cw in d.get("colors", {}).get("colorways", []):
         if cw.get("preview_image"):
             cw["preview_image"] = _to_storage_url(cw["preview_image"])
+        if cw.get("custom_vector"):
+            cw["custom_vector"] = _to_storage_url(cw["custom_vector"])
     for fa in d.get("files_assets", []):
         if fa.get("preview"):
             fa["preview"] = _to_storage_url(fa["preview"])
@@ -166,7 +168,32 @@ def _deserialize_sheet_from_client(data: Dict[str, Any]) -> Dict[str, Any]:
     for cw in d.get("colors", {}).get("colorways", []):
         if cw.get("preview_image"):
             cw["preview_image"] = _from_storage_url(cw["preview_image"])
+        if cw.get("custom_vector"):
+            cw["custom_vector"] = _from_storage_url(cw["custom_vector"])
     return d
+
+
+def _repair_missing_source_files(sheet_data: Dict[str, Any], mother_file_path: Optional[str]) -> None:
+    """
+    Corrige caminhos de `source_file` quebrados (ex: arquivo temporário `uploads/mother_*.ai`
+    que foi movido para a pasta definitiva da família), garantindo que todos os aviamentos e
+    aplicações continuem 100% vetoriais e editáveis no Illustrator.
+    """
+    if not mother_file_path:
+        return
+    mp = Path(mother_file_path)
+    if not mp.exists() or not mp.is_file():
+        return
+    mp_str = str(mp)
+    for key in ("page1_slots", "applications"):
+        for item in sheet_data.get(key, []) or []:
+            sf = item.get("source_file") or ""
+            if sf and not Path(sf).exists():
+                # Se apontava para upload temporário da ficha mãe ou tem source_clip da ficha mãe
+                if "mother_" in Path(sf).name or item.get("source_clip"):
+                    item["source_file"] = mp_str
+            elif not sf and item.get("source_clip"):
+                item["source_file"] = mp_str
 
 
 def get_current_user(authorization: Optional[str] = Header(None)) -> Optional[Dict[str, Any]]:
@@ -852,6 +879,8 @@ def _register_mother_family(
             shutil.move(str(file_path), str(stored_mother_path))
         else:
             shutil.copy2(file_path, stored_mother_path)
+    # Atualiza todos os source_file que apontavam para o arquivo temporário movido!
+    _repair_missing_source_files(parsed, str(stored_mother_path))
     gc.collect()
 
     # Attach any original files uploaded alongside the mother sheet
@@ -1164,6 +1193,7 @@ def _build_derived_sheet(
     mat_lib = [dict(r) for r in mat_lib_rows]
 
     mother = json.loads(fam["mother_data_json"])
+    _repair_missing_source_files(mother, fam.get("mother_file_path") if isinstance(fam, dict) else fam["mother_file_path"])
     tpl = PRODUCT_TYPES[product_type]
 
     header = copy.deepcopy(mother.get("header", {}))
@@ -1491,8 +1521,11 @@ async def upload_aux_image(file: UploadFile = File(...)):
     await _save_upload_file(file, raw_path)
 
     info = inspect_file_asset(raw_path, UPLOADS_DIR / f"asset_{uid}.png")
+    is_vector = ext in (".pdf", ".ai", ".svg")
     return {
         "url": _to_storage_url(info["preview_path"]),
+        "vector_url": _to_storage_url(str(raw_path)) if is_vector else "",
+        "source_clip": info.get("source_clip") if is_vector else None,
         "dimensions": info["dimensions"],
     }
 
@@ -1531,7 +1564,14 @@ def api_preview_sheet(payload: SheetPayload):
         old_p.unlink(missing_ok=True)
 
     tmp_pdf = prev_dir / f"preview_{uuid.uuid4().hex[:10]}.pdf"
-    generate_clio_pdf(internal, tmp_pdf)
+    fam_id = internal.get("family_id")
+    if fam_id:
+        conn = get_conn()
+        fam_row = conn.execute("SELECT mother_file_path FROM families WHERE id = ?", (fam_id,)).fetchone()
+        conn.close()
+        if fam_row:
+            _repair_missing_source_files(internal, fam_row["mother_file_path"])
+    generate_clio_pdf(internal, tmp_pdf, out_ai_path=None, out_svg_path=None)
     return {"pdf_url": _to_storage_url(str(tmp_pdf))}
 
 
@@ -1610,17 +1650,24 @@ def _finalize_and_save_sheet(
 
     envio_label = f"ENVIO {version_num:02d}"
 
+    # Garante que todos os source_file vetoriais da ficha mãe estejam resolvidos antes de gerar
+    _repair_missing_source_files(internal, fam.get("mother_file_path"))
+
     pdf_path = sheet_dir / f"{safe_ref}.pdf"
     ai_path = sheet_dir / f"{safe_ref}.ai"
-    generate_clio_pdf(internal, pdf_path, ai_path)
+    svg_path = sheet_dir / f"{safe_ref}.svg"
+    generate_clio_pdf(internal, pdf_path, ai_path, svg_path)
 
     # Arquiva cópia imutável desta versão (ENVIO 01, ENVIO 02...)
     ver_dir = sheet_dir / "versions" / f"v{version_num}"
     ver_dir.mkdir(parents=True, exist_ok=True)
     ver_pdf = ver_dir / f"{safe_ref}_v{version_num}.pdf"
     ver_ai = ver_dir / f"{safe_ref}_v{version_num}.ai"
+    ver_svg = ver_dir / f"{safe_ref}_v{version_num}.svg"
     shutil.copy2(pdf_path, ver_pdf)
     shutil.copy2(ai_path, ver_ai)
+    if svg_path.exists():
+        shutil.copy2(svg_path, ver_svg)
 
     if existing:
         sheet_id = existing["id"]
@@ -1693,6 +1740,8 @@ def _finalize_and_save_sheet(
     conn.execute("UPDATE families SET updated_at=? WHERE id=?", (now, family_id))
     drive_pdf = sync_file_to_drive(pdf_path, safe_base, safe_ref)
     sync_file_to_drive(ai_path, safe_base, safe_ref)
+    if svg_path.exists():
+        sync_file_to_drive(svg_path, safe_base, safe_ref)
 
     return {
         "blocked_by_warnings": False,
@@ -1706,6 +1755,7 @@ def _finalize_and_save_sheet(
         "pdf_url": _to_storage_url(str(pdf_path)),
         "download_pdf": f"/api/download/sheet/{sheet_id}/pdf",
         "download_ai": f"/api/download/sheet/{sheet_id}/ai",
+        "download_svg": f"/api/download/sheet/{sheet_id}/svg",
         "download_files_zip": f"/api/download/family/{family_id}/files-zip",
         "download_zip": f"/api/download/family/{family_id}/zip",
         "drive_sync": drive_pdf,
@@ -1879,6 +1929,7 @@ def list_sheet_versions(sheet_id: int):
         d = dict(r)
         d["download_pdf"] = f"/api/download/version/{r['id']}/pdf"
         d["download_ai"] = f"/api/download/version/{r['id']}/ai"
+        d["download_svg"] = f"/api/download/version/{r['id']}/svg"
         versions.append(d)
     return {
         "sheet": dict(sheet),
@@ -1909,15 +1960,30 @@ def restore_sheet_version(sheet_id: int, version_id: int):
 def download_version_file(version_id: int, fmt: str):
     conn = get_conn()
     ver = conn.execute("SELECT * FROM sheet_versions WHERE id = ?", (version_id,)).fetchone()
-    conn.close()
     if not ver:
+        conn.close()
         raise HTTPException(status_code=404, detail="Versão não encontrada.")
+    sheet_row = conn.execute("SELECT family_id FROM sheets WHERE id = ?", (ver["sheet_id"],)).fetchone()
+    fam_row = (
+        conn.execute("SELECT mother_file_path FROM families WHERE id = ?", (sheet_row["family_id"],)).fetchone()
+        if sheet_row
+        else None
+    )
+    conn.close()
     if fmt == "pdf":
         p = Path(ver["pdf_path"] or "")
         media = "application/pdf"
     elif fmt == "ai":
         p = Path(ver["ai_path"] or ver["pdf_path"] or "")
-        media = "application/postscript"
+        media = "application/illustrator"
+    elif fmt == "svg":
+        base_p = Path(ver["ai_path"] or ver["pdf_path"] or "")
+        p = base_p.with_suffix(".svg") if base_p.name else Path("")
+        if base_p.name and not p.exists() and ver["data_json"]:
+            data = json.loads(ver["data_json"])
+            _repair_missing_source_files(data, fam_row["mother_file_path"] if fam_row else None)
+            generate_clio_pdf(data, base_p.with_suffix(".pdf"), base_p.with_suffix(".ai"), p)
+        media = "image/svg+xml"
     else:
         raise HTTPException(status_code=400, detail="Formato inválido.")
     if not p.exists():
@@ -1926,22 +1992,44 @@ def download_version_file(version_id: int, fmt: str):
 
 
 # =============================================================================
-# DOWNLOADS (PDF, .AI, PASTA FILES .ZIP, PASTA FAMÍLIA .ZIP)
+# DOWNLOADS (PDF, .AI, .SVG EDITÁVEL, PASTA FILES .ZIP, PASTA FAMÍLIA .ZIP)
 # =============================================================================
 @app.get("/api/download/sheet/{sheet_id}/{fmt}")
 def download_sheet_file(sheet_id: int, fmt: str):
     conn = get_conn()
     row = conn.execute("SELECT * FROM sheets WHERE id = ?", (sheet_id,)).fetchone()
-    conn.close()
     if not row:
+        conn.close()
         raise HTTPException(status_code=404, detail="Ficha não encontrada.")
+    fam_row = conn.execute("SELECT mother_file_path FROM families WHERE id = ?", (row["family_id"],)).fetchone()
+    conn.close()
+
+    base_p = Path(row["ai_path"] or row["pdf_path"] or "")
+    # Auto-upgrade transparente: fichas geradas antes do motor vetorial plano (.svg ainda ausente)
+    # são regeneradas 1 única vez com 100% vetores diretos, sem Form XObjects nem Clipping Masks!
+    if (
+        fmt in ("pdf", "ai", "svg")
+        and row["status"] != "mother"
+        and base_p.name
+        and row["data_json"]
+        and not base_p.with_suffix(".svg").exists()
+    ):
+        try:
+            data = json.loads(row["data_json"])
+            _repair_missing_source_files(data, fam_row["mother_file_path"] if fam_row else None)
+            generate_clio_pdf(data, base_p.with_suffix(".pdf"), base_p.with_suffix(".ai"), base_p.with_suffix(".svg"))
+        except Exception:
+            pass
 
     if fmt == "pdf":
         p = Path(row["pdf_path"] or "")
         media = "application/pdf"
     elif fmt == "ai":
         p = Path(row["ai_path"] or row["pdf_path"] or "")
-        media = "application/postscript"
+        media = "application/illustrator"
+    elif fmt == "svg":
+        p = base_p.with_suffix(".svg") if base_p.name else Path("")
+        media = "image/svg+xml"
     else:
         raise HTTPException(status_code=400, detail="Formato inválido.")
 

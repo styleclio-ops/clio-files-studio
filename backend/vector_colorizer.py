@@ -152,13 +152,28 @@ def colorize_svg_file(
         def repl_shape(match):
             nonlocal idx
             tag = match.group(0)
-            if 'fill="white"' in tag or "fill='#fff'" in tag or 'stroke="none"' in tag:
+            tag_lo = tag.lower()
+            if 'fill="none"' in tag_lo or "fill='none'" in tag_lo:
                 return tag
+            if ('stroke="none"' in tag_lo or "stroke='none'" in tag_lo) and (
+                'fill="white"' in tag_lo or 'fill="#fff"' in tag_lo or 'fill="#ffffff"' in tag_lo
+            ):
+                return tag
+            if "stroke-dasharray" in tag_lo or 'stroke="#666"' in tag_lo or 'stroke="#777"' in tag_lo:
+                return tag
+            # Em <path> complexo exportado do Illustrator, preserva preenchimentos escuros (contornos/ferragens)
+            if tag_lo.startswith("<path"):
+                fm = re.search(r'fill="(#?[a-z0-9]+)"', tag_lo)
+                if fm:
+                    fv = fm.group(1)
+                    if fv not in ("white", "#fff", "#ffffff", "#f5f5f5", "#fafafa", "#eeeeee", "#e5e5e5", "#d9d9d9", "#cccccc"):
+                        rgb = _hex_to_rgb(fv, fallback=(0, 0, 0))
+                        # Só recoloriza se for tom claro/neutro de preenchimento de painel
+                        if (rgb[0] + rgb[1] + rgb[2]) / 3.0 < 175:
+                            return tag
             idx += 1
             if "<circle" in tag:
                 fill = c3
-            elif "stroke-dasharray" in tag or 'stroke="#666"' in tag or 'stroke="#777"' in tag:
-                fill = "none"
             elif idx in (1, 4, 7, 10):
                 fill = c1
             elif idx in (2, 5, 8, 11):
@@ -170,7 +185,7 @@ def colorize_svg_file(
                 return re.sub(r'fill="[^"]*"', f'fill="{fill}"', tag, count=1)
             return tag[:-2] + f' fill="{fill}"/>' if tag.endswith("/>") else tag[:-1] + f' fill="{fill}">'
 
-        colored = re.sub(r"<(?:rect|circle|ellipse|polygon)\b[^>]*>", repl_shape, raw)
+        colored = re.sub(r"<(?:path|rect|circle|ellipse|polygon)\b[^>]*>", repl_shape, raw)
 
     # Remove fundo branco opaco no SVG colorido para nunca encobrir setas no PDF!
     colored = re.sub(r'<rect[^>]*width="900"[^>]*height="420"[^>]*fill="white"[^>]*/>', "", colored)
@@ -227,12 +242,26 @@ def generate_colored_shape(
     out_dir = UPLOADS_DIR / "colored_shapes"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    if shape_file_path and Path(shape_file_path).exists() and Path(shape_file_path).suffix.lower() == ".svg":
-        out_svg = out_dir / f"shape_{sig}.svg"
-        out_png = out_dir / f"shape_{sig}.png"
-        if not out_png.exists():
-            colorize_svg_file(Path(shape_file_path), valid_colors, out_svg, out_png, color_rows=color_rows)
-        return {"vector_path": str(out_svg), "preview_path": str(out_png)}
+    if shape_file_path and Path(shape_file_path).exists():
+        ext = Path(shape_file_path).suffix.lower()
+        svg_src: Optional[Path] = None
+        if ext == ".svg":
+            svg_src = Path(shape_file_path)
+        elif ext in (".ai", ".pdf"):
+            from .vector_renderer import convert_pdf_or_ai_to_clean_svg
+            base_sig = hashlib.md5(f"{shape_file_path}|{Path(shape_file_path).stat().st_mtime}".encode()).hexdigest()[:12]
+            cached_svg = out_dir / f"base_{base_sig}.svg"
+            if not cached_svg.exists():
+                convert_pdf_or_ai_to_clean_svg(Path(shape_file_path), cached_svg)
+            if cached_svg.exists():
+                svg_src = cached_svg
+
+        if svg_src and svg_src.exists():
+            out_svg = out_dir / f"shape_{sig}.svg"
+            out_png = out_dir / f"shape_{sig}.png"
+            if not out_svg.exists() or not out_png.exists():
+                colorize_svg_file(svg_src, valid_colors, out_svg, out_png, color_rows=color_rows)
+            return {"vector_path": str(out_svg), "preview_path": str(out_png)}
 
     src_img = shape_preview_path or shape_file_path
     if src_img and Path(src_img).exists():

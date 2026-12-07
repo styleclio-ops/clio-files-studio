@@ -1462,6 +1462,9 @@ async function uploadSlotImage(kind, idx, input) {
     const res = await uploadAuxImageFile(input.files[0]);
     const arr = kind === 'p1' ? state.sheet.page1_slots : state.sheet.applications;
     arr[idx].image = res.url;
+    arr[idx].source_file = res.vector_url || '';
+    arr[idx].source_page = 0;
+    arr[idx].source_clip = res.source_clip || null;
     arr[idx].active = true;
     if (res.dimensions && !arr[idx].dimensions) arr[idx].dimensions = res.dimensions;
     renderSlotsEditors();
@@ -1641,6 +1644,7 @@ async function uploadColorwayImage(ci, input) {
   try {
     const res = await uploadAuxImageFile(input.files[0]);
     state.sheet.colors.colorways[ci].preview_image = res.url;
+    state.sheet.colors.colorways[ci].custom_vector = res.vector_url || '';
     state.sheet.colors.colorways[ci].custom_image = true;
     renderColorwaysEditor();
     toast(`Arte da ${state.sheet.colors.colorways[ci].name} atualizada!`);
@@ -1883,6 +1887,8 @@ function showExportResult(data) {
   document.getElementById('export-pdf-preview').src = `${data.pdf_url}?t=${Date.now()}`;
   document.getElementById('dl-pdf').href = data.download_pdf;
   document.getElementById('dl-ai').href = data.download_ai;
+  const dlSvg = document.getElementById('dl-svg');
+  if (dlSvg) dlSvg.href = data.download_svg || `/api/download/sheet/${data.sheet_id}/svg`;
   document.getElementById('dl-files-zip').href = data.download_files_zip;
   document.getElementById('dl-zip').href = data.download_zip;
 
@@ -1952,8 +1958,9 @@ async function loadFamiliesView() {
                 </div>
                 <div style="font-size:0.8rem;color:var(--text-muted);">${s.item_name} • ${s.size || ''}</div>
                 <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap;">
-                  ${s.pdf_path ? `<a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="/api/download/sheet/${s.id}/pdf">PDF</a>` : ''}
-                  ${s.ai_path ? `<a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="/api/download/sheet/${s.id}/ai">.AI</a>` : ''}
+                  ${s.status === 'generated' ? `<a class="btn btn--primary btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="/api/download/sheet/${s.id}/svg" download>.SVG</a>` : ''}
+                  ${s.ai_path ? `<a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="/api/download/sheet/${s.id}/ai" download>.AI</a>` : ''}
+                  ${s.pdf_path ? `<a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="/api/download/sheet/${s.id}/pdf" download>PDF</a>` : ''}
                   ${s.status === 'generated' ? `<button class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" onclick="openVersionsModal(${s.id}, ${f.id}, '${f.base_ref}')">Histórico</button>` : ''}
                   ${s.status !== 'mother' ? `<button class="btn btn--ghost btn--sm" style="padding:4px 10px;font-size:0.74rem;" onclick="reopenSheetInEditor(${s.id}, ${f.id}, '${f.base_ref}')">Editar</button>` : ''}
                   ${s.status !== 'mother' ? `<button class="btn btn--ghost btn--sm" style="padding:4px 8px;font-size:0.74rem;color:var(--danger);" onclick="deleteSheet(${s.id}, '${s.reference}')">✕</button>` : ''}
@@ -2020,8 +2027,9 @@ async function openVersionsModal(sheetId, familyId, baseRef) {
                 <span style="font-size:0.74rem;color:var(--text-muted);margin-left:8px;">${(v.created_at || '').replace('T', ' ').slice(0, 16)} • ${v.created_by || 'guest'}</span>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="${v.download_pdf}" download>PDF</a>
+                <a class="btn btn--primary btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="${v.download_svg || `/api/download/version/${v.id}/svg`}" download>.SVG</a>
                 <a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="${v.download_ai}" download>.AI</a>
+                <a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="${v.download_pdf}" download>PDF</a>
                 <button type="button" class="btn btn--dark btn--sm" style="padding:4px 10px;font-size:0.74rem;" onclick="restoreSheetVersion(${sheetId}, ${v.id})">Restaurar</button>
               </div>
             </div>
@@ -2395,8 +2403,14 @@ function setupForms() {
     if (!e.target.files.length) return;
     try {
       const res = await uploadAuxImageFile(e.target.files[0]);
-      if (state.calloutPage === 1) state.sheet.technical_drawing_image = res.url;
-      else state.sheet.color_distribution_image = res.url;
+      if (state.calloutPage === 1) {
+        state.sheet.technical_drawing_image = res.url;
+        state.sheet.shape_vector_path = res.vector_url || '';
+      } else {
+        state.sheet.color_distribution_image = res.url;
+        state.sheet.color_distribution_vector = res.vector_url || '';
+        state.sheet.color_distribution_custom = true;
+      }
       setCalloutPage(state.calloutPage);
       toast('Desenho atualizado!');
     } catch (err) { toast(err.message); }

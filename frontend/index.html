@@ -422,12 +422,18 @@
             <div>
               <div class="card" style="padding:22px;background:var(--bg-subtle);box-shadow:none;">
                 <h4 style="margin-bottom:4px;">Arquivos Prontos para Download</h4>
-                <p style="font-size:0.83rem;color:var(--text-muted);margin:0;">Os arquivos são 100% vetoriais e editáveis no Adobe Illustrator.</p>
+                <p style="font-size:0.83rem;color:var(--text-muted);margin:0;">100% vetores diretos, textos vivos e sem máscaras de recorte — tudo editável no Adobe Illustrator.</p>
                 <div class="download-stack">
-                  <a id="dl-ai" class="btn btn--primary" href="#" download>Baixar Arquivo .AI (Illustrator)</a>
-                  <a id="dl-pdf" class="btn btn--dark" href="#" download>Baixar PDF Editável</a>
+                  <a id="dl-svg" class="btn btn--primary" href="#" download>Baixar Editável em Camadas (.SVG — Illustrator)</a>
+                  <a id="dl-ai" class="btn btn--dark" href="#" download>Baixar Arquivo .AI (Illustrator Multi-Prancheta)</a>
+                  <a id="dl-pdf" class="btn btn--outline" href="#" download>Baixar PDF Vetorial Editável</a>
                   <a id="dl-files-zip" class="btn btn--outline" href="#" download>Baixar Pasta files/ com Medidas (.ZIP)</a>
                   <a id="dl-zip" class="btn btn--outline" href="#" download>Baixar Família Completa (.ZIP)</a>
+                </div>
+                <div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:#fff;border:1px solid var(--border-subtle);font-size:0.76rem;color:var(--text-secondary);line-height:1.45;">
+                  <strong>Dica Illustrator:</strong><br/>
+                  • <strong>.SVG em Camadas</strong>: abre direto no Illustrator <em>sem caixa de PDF</em>, com todas as páginas lado a lado e camadas nomeadas 100% editáveis.<br/>
+                  • <strong>.AI / .PDF</strong>: ao abrir no Illustrator, escolha <strong>"Todas"</strong> nas páginas para abrir todas as pranchetas A4 em vetor editável.
                 </div>
                 <div id="export-drive-status" style="margin-top:16px;padding:12px;border-radius:10px;background:#fff;border:1px solid var(--border-subtle);font-size:0.8rem;"></div>
               </div>
@@ -741,6 +747,6 @@
   </div>
 
   <div id="toast" class="toast"></div>
-  <script src="/static/app.js?v=20261202f"></script>
+  <script src="/static/app.js?v=20261207a"></script>
 </body>
 </html>
