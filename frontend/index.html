@@ -268,6 +268,7 @@
               <p class="section-subtitle">Revise as 4 abas abaixo. As setas já foram posicionadas automaticamente — arraste se precisar de ajuste fino.</p>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn--outline btn--sm" onclick="openPropagateModal()">⇄ Propagar na Família</button>
               <button type="button" class="btn btn--outline btn--sm" onclick="runGlossaryCheck()">🌐 Padronizar PT → EN</button>
             </div>
           </div>
@@ -609,6 +610,23 @@
             <div><button type="submit" class="btn btn--primary">Salvar Configurações</button></div>
           </form>
         </div>
+
+        <div class="card" style="margin-top:18px;">
+          <div class="card__header">
+            <div>
+              <span class="section-eyebrow">Proteção de Dados (Admin)</span>
+              <h2 class="section-title">Backup & Restauração do Catálogo</h2>
+              <p class="section-subtitle">Baixe um backup completo (.ZIP) do banco de dados, shapes, regras e biblioteca de materiais — essencial ao usar servidor com disco efêmero.</p>
+            </div>
+          </div>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn--primary" onclick="downloadCatalogBackup()">⬇ Baixar Backup Completo (.ZIP)</button>
+            <label class="btn btn--outline" style="cursor:pointer;">
+              ⬆ Restaurar Backup (.ZIP)
+              <input type="file" id="backup-restore-input" accept=".zip" hidden onchange="restoreCatalogBackup(this)" />
+            </label>
+          </div>
+        </div>
       </section>
     </div>
   </main>
@@ -746,7 +764,63 @@
     </div>
   </div>
 
+  <!-- MODAL: PROPAGAR ALTERAÇÕES NA FAMÍLIA -->
+  <div id="propagate-modal" class="modal-backdrop">
+    <div class="modal-box" style="max-width:740px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;">
+        <div>
+          <span class="section-eyebrow">Edição em Lote na Família</span>
+          <h3 style="font-size:1.2rem;">Propagar alterações desta ficha para as irmãs</h3>
+          <p style="margin:4px 0 0;font-size:0.84rem;color:var(--text-muted);">Sincronize ajustes (ex: novo puxador, datas, designer, Pantones ou materiais) sem sobrescrever a Referência, Item, Tamanho ou Shape próprio de cada ficha.</p>
+        </div>
+        <button class="btn btn--ghost btn--sm" onclick="closePropagateModal()">✕</button>
+      </div>
+
+      <div id="propagate-body" style="max-height:60vh;overflow-y:auto;display:flex;flex-direction:column;gap:14px;">
+        <div>
+          <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">1. Fichas de destino na família</div>
+          <div id="prop-targets-list" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
+        </div>
+
+        <div>
+          <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">2. Campos de Cabeçalho (preserva Reference, Item e Size)</div>
+          <div id="prop-header-list" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
+        </div>
+
+        <div>
+          <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">3. Aviamentos da Página 1 (selecione os códigos que deseja replicar)</div>
+          <div id="prop-p1-list" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
+        </div>
+
+        <div>
+          <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">4. Aplicações da Página 2</div>
+          <div id="prop-apps-list" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-subtle);">
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;cursor:pointer;">
+            <input type="checkbox" id="prop-colors" />
+            <span><strong>Propagar Cores / Pantones (Pág. 3)</strong> — recolore automaticamente o shape próprio de cada ficha e adapta o nome do produto.</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;cursor:pointer;">
+            <input type="checkbox" id="prop-materials" />
+            <span><strong>Propagar Materiais e Fotos</strong> — atualiza nomes e fotos preservando quais materiais estão desativados em cada produto.</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;cursor:pointer;margin-top:4px;padding-top:8px;border-top:1px solid var(--border-subtle);">
+            <input type="checkbox" id="prop-regen" checked />
+            <span><strong>Já regerar arquivos editáveis (.SVG + .AI + .PDF)</strong> e criar nova versão (ENVIO) automaticamente em cada ficha selecionada.</span>
+          </label>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;border-top:1px solid var(--border-subtle);padding-top:12px;">
+        <button class="btn btn--outline" onclick="closePropagateModal()">Cancelar</button>
+        <button type="button" id="btn-run-propagate" class="btn btn--primary" onclick="submitPropagateFamily()">⇄ Aplicar nas Fichas Selecionadas</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
-  <script src="/static/app.js?v=20261207a"></script>
+  <script src="/static/app.js?v=20261207b"></script>
 </body>
 </html>

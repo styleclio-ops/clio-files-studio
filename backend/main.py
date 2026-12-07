@@ -16,13 +16,15 @@ import gc
 import json
 import re
 import shutil
+import sqlite3
+import time
 import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,11 +34,15 @@ from .builtin_shapes import ensure_builtin_shapes
 from .config import (
     ASSETS_DIR,
     BASE_DIR,
+    CORS_ALLOWED_ORIGINS,
+    DB_PATH,
     DRIVE_CREDS_PATH,
     FAMILIES_DIR,
     MAX_UPLOAD_BYTES,
+    PRIVATE_DIR,
     SAMPLE_PDF_PATH,
     SHAPES_DIR,
+    SESSION_TTL_DAYS,
     STORAGE_DIR,
     UPLOADS_DIR,
 )
@@ -58,24 +64,73 @@ from .templates_catalog import PRODUCT_TYPES, resolve_pantone_hex
 from .validator import validate_sheet
 from .vector_colorizer import generate_colored_shape
 
-app = FastAPI(title="Clio Files Studio", version="1.1.0")
+app = FastAPI(title="Clio Files Studio", version="1.2.0")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if CORS_ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ALLOWED_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+
+def _safe_unlink(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _cleanup_stale_uploads() -> None:
+    """Remove ZIPs temporários antigos e previews expirados para não encher o disco."""
+    now_ts = time.time()
+    tmp_zips = UPLOADS_DIR / "tmp_zips"
+    if tmp_zips.exists():
+        for p in tmp_zips.glob("*.zip"):
+            try:
+                if now_ts - p.stat().st_mtime > 1800:
+                    p.unlink(missing_ok=True)
+            except Exception:
+                pass
+    # Limpa ZIPs legados na raiz de uploads/
+    for p in UPLOADS_DIR.glob("*.zip"):
+        try:
+            if now_ts - p.stat().st_mtime > 3600:
+                p.unlink(missing_ok=True)
+        except Exception:
+            pass
+    prev_dir = UPLOADS_DIR / "previews"
+    if prev_dir.exists():
+        for p in prev_dir.glob("preview_*.pdf"):
+            try:
+                if now_ts - p.stat().st_mtime > 7200:
+                    p.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 @app.on_event("startup")
 def on_startup():
     init_db()
     ensure_builtin_shapes()
+    _cleanup_stale_uploads()
 
 
-app.mount("/storage", StaticFiles(directory=str(STORAGE_DIR)), name="storage")
+# Monta APENAS subpastas de mídia seguras — NUNCA expõe `_private/` (clio_files.db nem credenciais do Drive!)
+app.mount("/storage/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="storage_uploads")
+app.mount("/storage/shapes", StaticFiles(directory=str(SHAPES_DIR)), name="storage_shapes")
+app.mount("/storage/assets", StaticFiles(directory=str(ASSETS_DIR)), name="storage_assets")
+app.mount("/storage/familias", StaticFiles(directory=str(FAMILIES_DIR)), name="storage_familias")
 
 FRONTEND_DIR = BASE_DIR / "frontend"
 if FRONTEND_DIR.exists():
@@ -196,15 +251,30 @@ def _repair_missing_source_files(sheet_data: Dict[str, Any], mother_file_path: O
                 item["source_file"] = mp_str
 
 
-def get_current_user(authorization: Optional[str] = Header(None)) -> Optional[Dict[str, Any]]:
-    if not authorization:
+def get_current_user(
+    authorization: Optional[str] = Header(None),
+    clio_session: Optional[str] = Cookie(default=None),
+) -> Optional[Dict[str, Any]]:
+    token = ""
+    if authorization:
+        token = authorization.replace("Bearer ", "").strip()
+    elif clio_session:
+        token = clio_session.strip()
+    if not token:
         return None
-    token = authorization.replace("Bearer ", "").strip()
     return get_user_by_token(token)
 
 
+def require_user(user: Optional[Dict[str, Any]] = Depends(get_current_user)) -> Dict[str, Any]:
+    if not user:
+        raise HTTPException(status_code=401, detail="Faça login para realizar esta ação.")
+    return user
+
+
 def require_admin(user: Optional[Dict[str, Any]] = Depends(get_current_user)) -> Dict[str, Any]:
-    if not user or user.get("role") != "admin":
+    if not user:
+        raise HTTPException(status_code=401, detail="Faça login como administrador para realizar esta ação.")
+    if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Acesso restrito ao administrador.")
     return user
 
@@ -534,13 +604,20 @@ class UpdateUserPayload(BaseModel):
 
 
 @app.post("/api/auth/login")
-def login(payload: LoginPayload):
+def login(payload: LoginPayload, response: Response):
     conn = get_conn()
     row = conn.execute("SELECT * FROM users WHERE username = ?", (payload.username.strip(),)).fetchone()
     conn.close()
     if not row or not row["active"] or not verify_password(payload.password, row["password_hash"]):
         raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
     token = create_session(row["id"])
+    response.set_cookie(
+        key="clio_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=SESSION_TTL_DAYS * 86400,
+    )
     return {
         "token": token,
         "user": {
@@ -554,9 +631,15 @@ def login(payload: LoginPayload):
 
 
 @app.post("/api/auth/logout")
-def logout(authorization: Optional[str] = Header(None)):
-    if authorization:
-        delete_session(authorization.replace("Bearer ", "").strip())
+def logout(
+    response: Response,
+    authorization: Optional[str] = Header(None),
+    clio_session: Optional[str] = Cookie(default=None),
+):
+    tok = authorization.replace("Bearer ", "").strip() if authorization else (clio_session or "").strip()
+    if tok:
+        delete_session(tok)
+    response.delete_cookie("clio_session")
     return {"ok": True}
 
 
@@ -770,7 +853,7 @@ async def update_shape(
 
 
 @app.delete("/api/shapes/{shape_id}")
-def delete_shape(shape_id: int):
+def delete_shape(shape_id: int, user: Dict[str, Any] = Depends(require_user)):
     conn = get_conn()
     row = conn.execute("SELECT * FROM shapes WHERE id = ?", (shape_id,)).fetchone()
     if not row:
@@ -856,11 +939,43 @@ async def extract_shapes_from_sheets(
 # =============================================================================
 # FAMILIES, MOTHER SHEET & EXTRA ORIGINAL FILES UPLOAD
 # =============================================================================
+def _schedule_drive_sync(
+    background_tasks: Optional[BackgroundTasks],
+    paths: List[Path],
+    safe_base: str,
+    safe_sub: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Envia arquivos para o Google Drive em background para nunca travar a resposta HTTP."""
+    status = get_drive_status()
+    if not status["configured"]:
+        return {
+            "synced": False,
+            "reason": "Credenciais do Google Drive não configuradas (salvo localmente na pasta da família).",
+            "folder_url": status["folder_url"],
+        }
+    valid_paths = [p for p in paths if p and p.exists()]
+    if background_tasks is not None and valid_paths:
+        for p in valid_paths:
+            background_tasks.add_task(sync_file_to_drive, p, safe_base, safe_sub)
+        return {
+            "synced": True,
+            "queued": True,
+            "reason": "Enviando arquivos para o Google Drive em segundo plano.",
+            "folder_url": status["folder_url"],
+            "file_url": status["folder_url"],
+        }
+    last_res = {"synced": False, "folder_url": status["folder_url"]}
+    for p in valid_paths:
+        last_res = sync_file_to_drive(p, safe_base, safe_sub)
+    return last_res
+
+
 def _register_mother_family(
     file_path: Path,
     original_filename: str,
     created_by: str,
     extra_saved_files: Optional[List[tuple]] = None,
+    background_tasks: Optional[BackgroundTasks] = None,
 ) -> Dict[str, Any]:
     parsed = parse_mother_file(file_path)
     header = parsed["header"]
@@ -895,7 +1010,7 @@ def _register_mother_family(
     # Export `files/` folder with all assets + dimensions manifest
     _export_family_files_folder(family_dir, parsed)
 
-    drive_res = sync_file_to_drive(stored_mother_path, safe_base, safe_mother)
+    drive_res = _schedule_drive_sync(background_tasks, [stored_mother_path], safe_base, safe_mother)
 
     now = datetime.now().isoformat()
     conn = get_conn()
@@ -1000,6 +1115,7 @@ def _register_mother_family(
 
 @app.post("/api/families/upload-mother")
 async def upload_mother_sheet(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     extra_files: List[UploadFile] = File(default=[]),
     user: Optional[Dict[str, Any]] = Depends(get_current_user),
@@ -1023,7 +1139,11 @@ async def upload_mother_sheet(
 
     try:
         res = _register_mother_family(
-            tmp_path, file.filename or tmp_path.name, user["username"] if user else "guest", saved_extras
+            tmp_path,
+            file.filename or tmp_path.name,
+            user["username"] if user else "guest",
+            saved_extras,
+            background_tasks=background_tasks,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1616,6 +1736,8 @@ def _finalize_and_save_sheet(
     fam: Dict[str, Any],
     internal: Dict[str, Any],
     username: str,
+    background_tasks: Optional[BackgroundTasks] = None,
+    forced_change_summary: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Gera PDF + .AI, versiona automaticamente (ENVIO 01, ENVIO 02...), atualiza Modification Date e sincroniza Drive."""
     family_id = fam["id"]
@@ -1639,14 +1761,14 @@ def _finalize_and_save_sheet(
     if existing and existing["status"] == "generated":
         old_data = json.loads(existing["data_json"])
         version_num = int(existing["version_num"] or 1) + 1
-        change_summary = _compute_sheet_diff(old_data, internal)
+        change_summary = forced_change_summary or _compute_sheet_diff(old_data, internal)
         # Atualiza Modification Date automaticamente em revisões (v2+) se o usuário não preencheu manualmente outra data
         old_mod = (old_data.get("header") or {}).get("modification_date") or ""
         if not header.get("modification_date") or header.get("modification_date") == old_mod:
             header["modification_date"] = today_br
     else:
         version_num = 1
-        change_summary = "Versão inicial gerada"
+        change_summary = forced_change_summary or "Versão inicial gerada"
 
     envio_label = f"ENVIO {version_num:02d}"
 
@@ -1738,10 +1860,8 @@ def _finalize_and_save_sheet(
     )
 
     conn.execute("UPDATE families SET updated_at=? WHERE id=?", (now, family_id))
-    drive_pdf = sync_file_to_drive(pdf_path, safe_base, safe_ref)
-    sync_file_to_drive(ai_path, safe_base, safe_ref)
-    if svg_path.exists():
-        sync_file_to_drive(svg_path, safe_base, safe_ref)
+    drive_pdf = _schedule_drive_sync(background_tasks, [pdf_path, ai_path, svg_path], safe_base, safe_ref)
+    gc.collect()
 
     return {
         "blocked_by_warnings": False,
@@ -1766,6 +1886,7 @@ def _finalize_and_save_sheet(
 def generate_sheet_endpoint(
     family_id: int,
     payload: SheetPayload,
+    background_tasks: BackgroundTasks,
     user: Optional[Dict[str, Any]] = Depends(get_current_user),
 ):
     internal = _deserialize_sheet_from_client(payload.sheet)
@@ -1784,7 +1905,9 @@ def generate_sheet_endpoint(
         conn.close()
         raise HTTPException(status_code=404, detail="Família não encontrada.")
 
-    res = _finalize_and_save_sheet(conn, dict(fam), internal, user["username"] if user else "guest")
+    res = _finalize_and_save_sheet(
+        conn, dict(fam), internal, user["username"] if user else "guest", background_tasks=background_tasks
+    )
     conn.commit()
     conn.close()
     return res
@@ -1799,6 +1922,7 @@ class GenerateBatchPayload(BaseModel):
 def generate_batch_endpoint(
     family_id: int,
     payload: GenerateBatchPayload,
+    background_tasks: BackgroundTasks,
     user: Optional[Dict[str, Any]] = Depends(get_current_user),
 ):
     """Gera todas as fichas da fila do lote de uma única vez (.AI + .PDF + versionamento + ZIP)."""
@@ -1848,8 +1972,9 @@ def generate_batch_endpoint(
     results = []
     for r in rows:
         s_data = json.loads(r["data_json"])
-        res = _finalize_and_save_sheet(conn, fam_dict, s_data, username)
+        res = _finalize_and_save_sheet(conn, fam_dict, s_data, username, background_tasks=background_tasks)
         results.append(res)
+        gc.collect()
 
     conn.commit()
     conn.close()
@@ -2039,7 +2164,7 @@ def download_sheet_file(sheet_id: int, fmt: str):
 
 
 @app.get("/api/download/family/{family_id}/files-zip")
-def download_family_files_zip(family_id: int):
+def download_family_files_zip(family_id: int, background_tasks: BackgroundTasks):
     conn = get_conn()
     fam = conn.execute("SELECT * FROM families WHERE id = ?", (family_id,)).fetchone()
     conn.close()
@@ -2050,18 +2175,22 @@ def download_family_files_zip(family_id: int):
     if not files_dir.exists():
         raise HTTPException(status_code=404, detail="Pasta files ainda não criada.")
 
-    zip_path = UPLOADS_DIR / f"{fam['base_ref']}_files.zip"
+    tmp_zips = UPLOADS_DIR / "tmp_zips"
+    tmp_zips.mkdir(parents=True, exist_ok=True)
+    safe_base = _safe_filename_part(fam["base_ref"]) or f"fam_{family_id}"
+    zip_path = tmp_zips / f"{safe_base}_files_{uuid.uuid4().hex[:8]}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for file_p in files_dir.rglob("*"):
             if file_p.is_file():
                 arcname = Path(f"{fam['base_ref']}_files") / file_p.relative_to(files_dir)
                 zf.write(file_p, arcname=str(arcname))
 
+    background_tasks.add_task(_safe_unlink, zip_path)
     return FileResponse(path=str(zip_path), filename=f"{fam['base_ref']}_files.zip", media_type="application/zip")
 
 
 @app.get("/api/download/family/{family_id}/zip")
-def download_family_zip(family_id: int):
+def download_family_zip(family_id: int, background_tasks: BackgroundTasks):
     conn = get_conn()
     fam = conn.execute("SELECT * FROM families WHERE id = ?", (family_id,)).fetchone()
     conn.close()
@@ -2069,13 +2198,20 @@ def download_family_zip(family_id: int):
         raise HTTPException(status_code=404, detail="Família não encontrada.")
 
     family_dir = Path(fam["folder_path"])
-    zip_path = UPLOADS_DIR / f"{fam['base_ref']}_familia_completa.zip"
+    if not family_dir.exists():
+        raise HTTPException(status_code=404, detail="Pasta da família não encontrada.")
+
+    tmp_zips = UPLOADS_DIR / "tmp_zips"
+    tmp_zips.mkdir(parents=True, exist_ok=True)
+    safe_base = _safe_filename_part(fam["base_ref"]) or f"fam_{family_id}"
+    zip_path = tmp_zips / f"{safe_base}_familia_{uuid.uuid4().hex[:8]}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for file_p in family_dir.rglob("*"):
             if file_p.is_file():
                 arcname = Path(fam["base_ref"]) / file_p.relative_to(family_dir)
                 zf.write(file_p, arcname=str(arcname))
 
+    background_tasks.add_task(_safe_unlink, zip_path)
     return FileResponse(path=str(zip_path), filename=f"{fam['base_ref']}.zip", media_type="application/zip")
 
 
@@ -2143,7 +2279,7 @@ async def save_default_asset(
 
 
 @app.delete("/api/default-assets/{asset_id}")
-def delete_default_asset(asset_id: int):
+def delete_default_asset(asset_id: int, user: Dict[str, Any] = Depends(require_user)):
     conn = get_conn()
     conn.execute("DELETE FROM default_assets WHERE id = ?", (asset_id,))
     conn.commit()
@@ -2311,7 +2447,11 @@ class UpdateRulePayload(BaseModel):
 
 
 @app.put("/api/product-rules/{product_type}")
-def update_product_rule(product_type: str, payload: UpdateRulePayload):
+def update_product_rule(
+    product_type: str,
+    payload: UpdateRulePayload,
+    admin: Dict[str, Any] = Depends(require_admin),
+):
     if product_type not in PRODUCT_TYPES:
         raise HTTPException(status_code=400, detail="Tipo de produto inválido.")
     conn = get_conn()
@@ -2390,7 +2530,7 @@ async def add_material_library_item(
 
 
 @app.delete("/api/material-library/{mat_id}")
-def delete_material_library_item(mat_id: int):
+def delete_material_library_item(mat_id: int, user: Dict[str, Any] = Depends(require_user)):
     conn = get_conn()
     conn.execute("DELETE FROM material_library WHERE id = ?", (mat_id,))
     conn.commit()
@@ -2400,7 +2540,7 @@ def delete_material_library_item(mat_id: int):
 
 
 @app.delete("/api/families/{family_id}")
-def delete_family(family_id: int):
+def delete_family(family_id: int, admin: Dict[str, Any] = Depends(require_admin)):
     conn = get_conn()
     fam = conn.execute("SELECT folder_path FROM families WHERE id = ?", (family_id,)).fetchone()
     if not fam:
@@ -2417,7 +2557,7 @@ def delete_family(family_id: int):
 
 
 @app.delete("/api/sheets/{sheet_id}")
-def delete_sheet(sheet_id: int):
+def delete_sheet(sheet_id: int, user: Dict[str, Any] = Depends(require_user)):
     conn = get_conn()
     row = conn.execute("SELECT pdf_path, status FROM sheets WHERE id = ?", (sheet_id,)).fetchone()
     if not row:
@@ -2449,6 +2589,7 @@ def api_get_drive_settings():
 async def api_update_drive_settings(
     folder_id: Optional[str] = Form(None),
     credentials_file: Optional[UploadFile] = File(None),
+    admin: Dict[str, Any] = Depends(require_admin),
 ):
     if folder_id:
         m = re.search(r"/folders/([a-zA-Z0-9_-]+)", folder_id)
@@ -2467,6 +2608,336 @@ async def api_update_drive_settings(
         set_setting("drive_enabled", "1")
 
     return get_drive_status()
+
+
+# =============================================================================
+# BACKUP & RESTORE DO CATÁLOGO (ADMIN — PROTEÇÃO CONTRA DISCO EFÊMERO)
+# =============================================================================
+@app.get("/api/backup/export")
+def export_catalog_backup(
+    background_tasks: BackgroundTasks,
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    """Exporta um backup .ZIP consistente (SQLite online backup + shapes + biblioteca de materiais)."""
+    tmp_dir = UPLOADS_DIR / "tmp_zips"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    uid = uuid.uuid4().hex[:8]
+    snap_db = tmp_dir / f"db_snap_{uid}.db"
+    zip_path = tmp_dir / f"clio_backup_{datetime.now().strftime('%Y%m%d_%H%M')}_{uid}.zip"
+
+    src_conn = get_conn()
+    dst_conn = sqlite3.connect(str(snap_db))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(snap_db, arcname="private/clio_files.db")
+        if DRIVE_CREDS_PATH.exists():
+            zf.write(DRIVE_CREDS_PATH, arcname="private/google_drive_credentials.json")
+        for folder, prefix in ((SHAPES_DIR, "shapes"), (ASSETS_DIR, "assets")):
+            if folder.exists():
+                for fp in folder.rglob("*"):
+                    if fp.is_file():
+                        zf.write(fp, arcname=f"{prefix}/{fp.relative_to(folder).as_posix()}")
+
+    _safe_unlink(snap_db)
+    background_tasks.add_task(_safe_unlink, zip_path)
+    return FileResponse(path=str(zip_path), filename=zip_path.name, media_type="application/zip")
+
+
+@app.post("/api/backup/restore")
+async def restore_catalog_backup(
+    file: UploadFile = File(...),
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    """Restaura banco SQLite, shapes e biblioteca de materiais a partir de um backup .ZIP."""
+    if not (file.filename or "").lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Envie um arquivo de backup em formato .ZIP.")
+    tmp_dir = UPLOADS_DIR / "tmp_zips"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_zip = tmp_dir / f"restore_{uuid.uuid4().hex[:8]}.zip"
+    await _save_upload_file(file, tmp_zip)
+    restored_files = 0
+    restored_db = False
+    try:
+        with zipfile.ZipFile(tmp_zip, "r") as zf:
+            names = zf.namelist()
+            for name in names:
+                if ".." in Path(name).parts or name.startswith("/"):
+                    continue
+                if name == "private/clio_files.db":
+                    tmp_db = PRIVATE_DIR / f"restore_{uuid.uuid4().hex[:6]}.db"
+                    tmp_db.write_bytes(zf.read(name))
+                    # Valida que é um SQLite válido antes de substituir
+                    test_c = sqlite3.connect(str(tmp_db))
+                    test_c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    test_c.close()
+                    shutil.move(str(tmp_db), str(DB_PATH))
+                    for suf in ("-wal", "-shm"):
+                        (PRIVATE_DIR / f"clio_files.db{suf}").unlink(missing_ok=True)
+                    restored_db = True
+                elif name == "private/google_drive_credentials.json":
+                    DRIVE_CREDS_PATH.write_bytes(zf.read(name))
+                    restored_files += 1
+                elif name.startswith("shapes/") and not name.endswith("/"):
+                    rel = Path(name).relative_to("shapes")
+                    dest = (SHAPES_DIR / rel).resolve()
+                    if SHAPES_DIR.resolve() in dest.parents:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(zf.read(name))
+                        restored_files += 1
+                elif name.startswith("assets/") and not name.endswith("/"):
+                    rel = Path(name).relative_to("assets")
+                    dest = (ASSETS_DIR / rel).resolve()
+                    if ASSETS_DIR.resolve() in dest.parents:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(zf.read(name))
+                        restored_files += 1
+        if restored_db:
+            init_db()
+            ensure_builtin_shapes()
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="Arquivo .ZIP corrompido ou inválido.")
+    finally:
+        _safe_unlink(tmp_zip)
+
+    return {"ok": True, "restored_db": restored_db, "restored_files": restored_files}
+
+
+# =============================================================================
+# PROPAGAR ALTERAÇÕES EM LOTE PARA TODA A FAMÍLIA (BLOCO 3 — IDEIA 2)
+# =============================================================================
+SAFE_PROPAGATE_HEADER_FIELDS = {
+    "collection",
+    "series",
+    "designer",
+    "designer_file",
+    "responsible",
+    "date",
+    "modification_date",
+    "approved_by",
+    "sent_to_china",
+}
+
+
+class PropagateFamilyPayload(BaseModel):
+    source_sheet: Dict[str, Any]
+    target_sheet_ids: List[int]
+    header_fields: List[str] = []
+    p1_slot_codes: List[str] = []
+    app_codes: List[str] = []
+    propagate_colors: bool = False
+    propagate_materials: bool = False
+    regenerate_files: bool = True
+
+
+@app.post("/api/families/{family_id}/propagate")
+def propagate_changes_to_family(
+    family_id: int,
+    payload: PropagateFamilyPayload,
+    background_tasks: BackgroundTasks,
+    user: Optional[Dict[str, Any]] = Depends(get_current_user),
+):
+    """
+    Propaga alterações selecionadas da ficha atual (Cabeçalho, Aviamentos específicos,
+    Aplicações específicas, Cores/Pantones ou Materiais) para todas as fichas-irmãs
+    selecionadas na mesma família — preservando Referência, Item, Tamanho e Shape de cada ficha!
+    """
+    if not payload.target_sheet_ids:
+        raise HTTPException(status_code=400, detail="Selecione ao menos uma ficha de destino na família.")
+
+    valid_header_fields = [f for f in payload.header_fields if f in SAFE_PROPAGATE_HEADER_FIELDS]
+    p1_codes = [str(c).strip() for c in payload.p1_slot_codes if str(c).strip()]
+    app_codes = [str(c).strip() for c in payload.app_codes if str(c).strip()]
+
+    if not (valid_header_fields or p1_codes or app_codes or payload.propagate_colors or payload.propagate_materials):
+        raise HTTPException(status_code=400, detail="Escolha ao menos um item para propagar (cabeçalho, quadro, cores ou materiais).")
+
+    src = _deserialize_sheet_from_client(payload.source_sheet)
+    src_ref = (src.get("header") or {}).get("reference") or "Ficha atual"
+    src_ptype = src.get("product_type", "lunchbag")
+    src_item_word = PRODUCT_TYPES.get(src_ptype, {}).get("name", "LUNCHBAG").upper()
+
+    conn = get_conn()
+    fam = conn.execute("SELECT * FROM families WHERE id = ?", (family_id,)).fetchone()
+    if not fam:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Família não encontrada.")
+    fam_dict = dict(fam)
+    _repair_missing_source_files(src, fam_dict.get("mother_file_path"))
+
+    # Regras de substituição de nome de item nas descrições de cor
+    rules_rows = conn.execute("SELECT product_type, color_item_replacement FROM product_rules").fetchall()
+    color_rep_map = {r["product_type"]: (r["color_item_replacement"] or "").upper() for r in rules_rows}
+
+    src_p1_by_code = {str(s.get("code", "")): s for s in (src.get("page1_slots") or [])}
+    src_apps_by_code = {str(a.get("code", "")): a for a in (src.get("applications") or [])}
+    src_header = src.get("header") or {}
+    src_colors = copy.deepcopy(src.get("colors") or {"colorways": []})
+    src_materials = copy.deepcopy(src.get("materials") or [])
+
+    summary_parts = []
+    if valid_header_fields:
+        summary_parts.append(f"Cabeçalho ({', '.join(valid_header_fields[:4])}{'…' if len(valid_header_fields) > 4 else ''})")
+    if p1_codes:
+        summary_parts.append(f"Aviamentos ({', '.join(p1_codes)})")
+    if app_codes:
+        summary_parts.append(f"Aplicações ({', '.join(app_codes)})")
+    if payload.propagate_colors:
+        summary_parts.append("Cores / Pantones")
+    if payload.propagate_materials:
+        summary_parts.append("Materiais")
+    prop_summary = f"Propagado de {src_ref}: " + "; ".join(summary_parts)
+
+    username = user["username"] if user else "guest"
+    now = datetime.now().isoformat()
+    updated_refs: List[Dict[str, Any]] = []
+
+    for sid in payload.target_sheet_ids:
+        row = conn.execute(
+            "SELECT * FROM sheets WHERE id = ? AND family_id = ? AND status != 'mother'",
+            (sid, family_id),
+        ).fetchone()
+        if not row:
+            continue
+        tgt = json.loads(row["data_json"])
+        _repair_missing_source_files(tgt, fam_dict.get("mother_file_path"))
+        tgt_ptype = tgt.get("product_type", row["product_type"] or "lunchbag")
+
+        # 1) Cabeçalho (NUNCA sobrescreve reference, item ou size!)
+        if valid_header_fields:
+            tgt_h = tgt.setdefault("header", {})
+            for hf in valid_header_fields:
+                tgt_h[hf] = src_header.get(hf, "")
+
+        # 2) Aviamentos Página 1 por código
+        if p1_codes:
+            for idx_s, ts in enumerate(tgt.get("page1_slots") or []):
+                code = str(ts.get("code", ""))
+                if code in p1_codes and code in src_p1_by_code:
+                    ss = src_p1_by_code[code]
+                    for fkey in ("title", "active", "dimensions", "image", "source_file", "source_page", "source_clip"):
+                        ts[fkey] = copy.deepcopy(ss.get(fkey))
+
+        # 3) Aplicações Página 2 por código
+        if app_codes:
+            for idx_a, ta in enumerate(tgt.get("applications") or []):
+                code = str(ta.get("code", ""))
+                if code in app_codes and code in src_apps_by_code:
+                    sa = src_apps_by_code[code]
+                    for fkey in ("title", "active", "dimensions", "image", "source_file", "source_page", "source_clip"):
+                        ta[fkey] = copy.deepcopy(sa.get(fkey))
+
+        # 4) Cores / Pantones (recolore automaticamente o shape próprio de cada ficha alvo!)
+        if payload.propagate_colors:
+            tgt_item_rep = color_rep_map.get(tgt_ptype) or PRODUCT_TYPES.get(tgt_ptype, {}).get("name", "ITEM").upper()
+            new_colors = copy.deepcopy(src_colors)
+            tgt_shape_vec = tgt.get("shape_vector_path") or ""
+            tgt_shape_prev = tgt.get("technical_drawing_image") or ""
+            for ci, cw in enumerate(new_colors.get("colorways", [])):
+                cw["custom_image"] = False
+                cw["custom_vector"] = ""
+                for crow in cw.get("rows", []):
+                    desc = crow.get("description") or ""
+                    if desc and tgt_item_rep:
+                        for old_word in (src_item_word, "BACKPACK"):
+                            if old_word and old_word != tgt_item_rep:
+                                desc = re.sub(rf"\b{re.escape(old_word)}\b", tgt_item_rep, desc, flags=re.IGNORECASE)
+                        crow["description"] = desc
+                palette = [r.get("hex") for r in cw.get("rows", []) if r.get("hex")]
+                if cw.get("active") and palette and (tgt_shape_vec or tgt_shape_prev):
+                    colored = generate_colored_shape(tgt_shape_vec, tgt_shape_prev, palette, color_rows=cw.get("rows"))
+                    cw["preview_image"] = colored.get("preview_path") or tgt_shape_prev
+                    if ci == 0 and not tgt.get("color_distribution_custom"):
+                        tgt["color_distribution_image"] = colored.get("preview_path") or tgt.get("color_distribution_image")
+                        tgt["color_distribution_vector"] = colored.get("vector_path") or tgt_shape_vec
+                else:
+                    cw["preview_image"] = tgt_shape_prev
+            tgt["colors"] = new_colors
+
+        # 5) Materiais (sincroniza nomes e fotos preservando quais estavam desativados no produto alvo)
+        if payload.propagate_materials:
+            prev_active_by_name = {
+                (m.get("name") or "").strip().upper(): bool(m.get("active", True))
+                for m in (tgt.get("materials") or [])
+            }
+            merged_mats = []
+            for sm in src_materials:
+                nm_key = (sm.get("name") or "").strip().upper()
+                item_copy = copy.deepcopy(sm)
+                if nm_key in prev_active_by_name:
+                    item_copy["active"] = prev_active_by_name[nm_key]
+                merged_mats.append(item_copy)
+            tgt["materials"] = merged_mats
+
+        if payload.regenerate_files:
+            res = _finalize_and_save_sheet(
+                conn,
+                fam_dict,
+                tgt,
+                username,
+                background_tasks=background_tasks,
+                forced_change_summary=prop_summary,
+            )
+            updated_refs.append(
+                {
+                    "sheet_id": sid,
+                    "reference": res["reference"],
+                    "item_name": res["item_name"],
+                    "regenerated": True,
+                    "envio_label": res["envio_label"],
+                }
+            )
+        else:
+            conn.execute(
+                "UPDATE sheets SET data_json=?, updated_at=? WHERE id=?",
+                (json.dumps(tgt, ensure_ascii=False), now, sid),
+            )
+            updated_refs.append(
+                {
+                    "sheet_id": sid,
+                    "reference": row["reference"],
+                    "item_name": row["item_name"],
+                    "regenerated": False,
+                }
+            )
+        gc.collect()
+
+    # Atualiza metadados compartilhados da família se cabeçalho foi propagado
+    if valid_header_fields:
+        conn.execute(
+            """
+            UPDATE families
+            SET collection=COALESCE(NULLIF(?, ''), collection),
+                series=COALESCE(NULLIF(?, ''), series),
+                designer=COALESCE(NULLIF(?, ''), designer),
+                designer_file=COALESCE(NULLIF(?, ''), designer_file),
+                responsible=COALESCE(NULLIF(?, ''), responsible),
+                updated_at=?
+            WHERE id=?
+            """,
+            (
+                src_header.get("collection", "") if "collection" in valid_header_fields else "",
+                src_header.get("series", "") if "series" in valid_header_fields else "",
+                src_header.get("designer", "") if "designer" in valid_header_fields else "",
+                src_header.get("designer_file", "") if "designer_file" in valid_header_fields else "",
+                src_header.get("responsible", "") if "responsible" in valid_header_fields else "",
+                now,
+                family_id,
+            ),
+        )
+
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "updated_count": len(updated_refs),
+        "summary": prop_summary,
+        "updated": updated_refs,
+    }
 
 
 # =============================================================================

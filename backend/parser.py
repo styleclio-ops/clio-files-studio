@@ -404,6 +404,42 @@ def _extract_anchored_slots(
         if u in ("SAMPLE", "SIMILAR", "OBSERVATION:", "MATERIAL(S):", "MATERIAL:", "INNER") or re.match(r"^[C-F]:$", u):
             barriers.append({"code": "__BAR__", "x0": w[0], "y0": w[1], "x1": w[2], "y1": w[3]})
 
+    # Detecta linhas horizontais reais da grade (via vetores ou varredura rápida no bitmap)
+    # para nunca estender uma célula da Linha 1 sobre o 'X' da Linha 2 quando esta não tem número!
+    h_grid_lines: List[float] = []
+    for d in drawings or []:
+        dr = d.get("rect")
+        if dr and dr.height <= 4.0 * sy and dr.width >= 110.0 * sx and min_y < dr.y0 < max_y:
+            h_grid_lines.append((dr.y0 + dr.y1) * 0.5)
+
+    def _find_horizontal_divider_y(x0_pt: float, x1_pt: float, y_min_pt: float, y_max_pt: float) -> Optional[float]:
+        # 1) Primeiro tenta linhas vetoriais já extraídas
+        vec_hits = [hy for hy in h_grid_lines if y_min_pt <= hy <= y_max_pt]
+        if vec_hits:
+            return min(vec_hits)
+        # 2) Fallback por varredura no bitmap já renderizado (funciona até em .AI pesados onde drawings=[])
+        try:
+            scale_x = pil_page.width / page.rect.width
+            scale_y = pil_page.height / page.rect.height
+            px0 = max(0, int((x0_pt + 8.0 * sx) * scale_x))
+            px1 = min(pil_page.width - 1, int((x1_pt - 8.0 * sx) * scale_x))
+            py0 = max(0, int(y_min_pt * scale_y))
+            py1 = min(pil_page.height - 1, int(y_max_pt * scale_y))
+            if px1 - px0 < 24 or py1 <= py0:
+                return None
+            gray = pil_page.crop((px0, py0, px1, py1)).convert("L")
+            gw, gh = gray.size
+            raw = gray.tobytes()
+            threshold_count = int(gw * 0.78)
+            for row_i in range(gh):
+                row_slice = raw[row_i * gw : (row_i + 1) * gw]
+                dark = sum(1 for v in row_slice if v < 145)
+                if dark >= threshold_count:
+                    return (py0 + row_i) / scale_y
+        except Exception:
+            pass
+        return None
+
     slots: List[Dict[str, Any]] = []
     ocr_needed: List[Tuple[int, Path]] = []
     for anc in sorted(anchors, key=lambda a: a["num"]):
@@ -437,6 +473,13 @@ def _extract_anchored_slots(
             and (abs(b["x0"] - anc["x0"]) < 140 * sx or b["code"] == "__BAR__")
         ]
         ay1 = min(below_cands) if below_cands else max_y
+
+        # Garante que a altura da célula pare exatamente na linha horizontal da grade
+        # (evita capturar o 'X' da linha de baixo quando a linha inferior está vazia!)
+        if ay1 - ay0 > 155 * sy:
+            div_y = _find_horizontal_divider_y(ax0, ax1, ay0 + 95 * sy, min(ay1, ay0 + 175 * sy))
+            if div_y:
+                ay1 = min(ay1, div_y - 2.0 * sy)
 
         rect = fitz.Rect(ax0, ay0, ax1, ay1)
         # Título na faixa superior da célula (1 linha, ou 2 se quebrar dentro de 22pt)

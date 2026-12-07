@@ -2075,21 +2075,35 @@ async function restoreSheetVersion(sheetId, versionId) {
   }
 }
 
+function handleProtectedError(res, data, fallbackMsg = 'Erro na operação.') {
+  const detail = (data && data.detail) || fallbackMsg;
+  toast(detail);
+  if (res && (res.status === 401 || res.status === 403) && !state.user) {
+    openLoginModal();
+  }
+}
+
 async function deleteFamily(familyId, baseRef) {
   if (!confirm(`Tem certeza que deseja excluir toda a família ${baseRef} e suas fichas?`)) return;
   const res = await fetch(`/api/families/${familyId}`, { method: 'DELETE', headers: apiHeaders() });
+  const data = await res.json().catch(() => ({}));
   if (res.ok) {
     toast(`Família ${baseRef} excluída.`);
     loadFamiliesView();
+  } else {
+    handleProtectedError(res, data, 'Erro ao excluir família.');
   }
 }
 
 async function deleteSheet(sheetId, ref) {
   if (!confirm(`Excluir a ficha ${ref}?`)) return;
   const res = await fetch(`/api/sheets/${sheetId}`, { method: 'DELETE', headers: apiHeaders() });
+  const data = await res.json().catch(() => ({}));
   if (res.ok) {
     toast(`Ficha ${ref} excluída.`);
     loadFamiliesView();
+  } else {
+    handleProtectedError(res, data, 'Erro ao excluir ficha.');
   }
 }
 
@@ -2119,7 +2133,9 @@ async function loadDefaultAssets() {
 }
 
 async function deleteDefaultAsset(id) {
-  await fetch(`/api/default-assets/${id}`, { method: 'DELETE', headers: apiHeaders() });
+  const res = await fetch(`/api/default-assets/${id}`, { method: 'DELETE', headers: apiHeaders() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return handleProtectedError(res, data, 'Erro ao remover asset padrão.');
   loadDefaultAssets();
   toast('Asset padrão removido.');
 }
@@ -2174,7 +2190,9 @@ async function loadMaterialLibrary() {
 
 async function deleteMaterialLibraryItem(id) {
   if (!confirm('Remover este material da biblioteca?')) return;
-  await fetch(`/api/material-library/${id}`, { method: 'DELETE', headers: apiHeaders() });
+  const res = await fetch(`/api/material-library/${id}`, { method: 'DELETE', headers: apiHeaders() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return handleProtectedError(res, data, 'Erro ao remover material.');
   loadMaterialLibrary();
   toast('Material removido da biblioteca.');
 }
@@ -2242,8 +2260,8 @@ async function saveProductRule(productType) {
       headers: apiHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Erro ao salvar regra.');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return handleProtectedError(res, data, 'Erro ao salvar regra.');
     toast('Regra salva! Já será aplicada nos próximos desmembramentos.');
   } catch (err) {
     toast(err.message);
@@ -2313,7 +2331,8 @@ async function deleteShape(shapeId, shapeName) {
   if (!confirm(`Excluir o shape "${shapeName}"?`)) return;
   try {
     const res = await fetch(`/api/shapes/${shapeId}`, { method: 'DELETE', headers: apiHeaders() });
-    if (!res.ok) throw new Error('Erro ao excluir shape.');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return handleProtectedError(res, data, 'Erro ao excluir shape.');
     if (state.selectedShapeId === shapeId) state.selectedShapeId = null;
     await loadShapes();
     renderLibraryShapes();
@@ -2555,12 +2574,208 @@ function setupForms() {
     if (fInput.files.length) fd.append('credentials_file', fInput.files[0]);
     try {
       const res = await fetch('/api/settings/drive', { method: 'POST', headers: apiHeaders(), body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Erro ao salvar.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return handleProtectedError(res, data, 'Erro ao salvar.');
       await loadDriveStatus();
       toast('Configurações do Google Drive salvas!');
     } catch (err) { toast(err.message); }
   });
+}
+
+// ============================================================================
+// BACKUP & RESTORE DO CATÁLOGO (ADMIN)
+// ============================================================================
+async function downloadCatalogBackup() {
+  try {
+    const res = await fetch('/api/backup/export', { headers: apiHeaders() });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return handleProtectedError(res, data, 'Erro ao exportar backup.');
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = disp.match(/filename="?([^"]+)"?/);
+    const fname = m ? m[1] : `clio_backup_${Date.now()}.zip`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('Backup baixado com sucesso!');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function restoreCatalogBackup(input) {
+  if (!input.files || !input.files.length) return;
+  if (!confirm('Restaurar este backup vai substituir o banco atual e atualizar shapes/materiais. Continuar?')) {
+    input.value = '';
+    return;
+  }
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  try {
+    const res = await fetch('/api/backup/restore', { method: 'POST', headers: apiHeaders(), body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return handleProtectedError(res, data, 'Erro ao restaurar backup.');
+    await Promise.all([loadShapes(), loadDriveStatus()]);
+    renderStep2Shapes();
+    toast(`Backup restaurado! (${data.restored_files || 0} arquivo(s) recuperado(s))`);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    input.value = '';
+  }
+}
+
+// ============================================================================
+// PROPAGAR ALTERAÇÕES PARA TODA A FAMÍLIA (BLOCO 3 — IDEIA 2)
+// ============================================================================
+const PROPAGATE_HEADER_LABELS = [
+  ['collection', 'Collection'],
+  ['series', 'Series'],
+  ['designer', 'Designer'],
+  ['designer_file', 'Designer File'],
+  ['responsible', 'Responsible'],
+  ['date', 'Date'],
+  ['modification_date', 'Modification Date'],
+  ['approved_by', 'Approved by'],
+  ['sent_to_china', 'Sent to china'],
+];
+
+async function openPropagateModal() {
+  if (!state.sheet || !state.currentFamilyId) {
+    toast('Abra uma ficha de uma família primeiro.');
+    return;
+  }
+  if (typeof syncEditorToSheet === 'function') syncEditorToSheet();
+
+  try {
+    const res = await fetch(`/api/families/${state.currentFamilyId}`, { headers: apiHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Erro ao carregar fichas da família.');
+
+    const currentRef = (state.sheet.header && state.sheet.header.reference) || '';
+    const allSheets = (data.family && data.family.sheets) || [];
+    const siblings = allSheets.filter(
+      (s) => s.status !== 'mother' && s.id !== state.activeBatchSheetId && s.reference !== currentRef
+    );
+
+    const targetsEl = document.getElementById('prop-targets-list');
+    if (!siblings.length) {
+      targetsEl.innerHTML = `<span style="font-size:0.84rem;color:var(--text-muted);">Ainda não há outras fichas desmembradas nesta família além de <strong>${currentRef}</strong>. Desmembre os demais produtos primeiro para propagar alterações.</span>`;
+    } else {
+      targetsEl.innerHTML = siblings
+        .map(
+          (s) => `
+          <label style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;border:1px solid var(--border-subtle);background:#fff;font-size:0.82rem;cursor:pointer;">
+            <input type="checkbox" class="prop-target-cb" value="${s.id}" checked />
+            <strong>${s.reference}</strong> <span style="color:var(--text-muted);">${s.item_name || ''}</span>
+          </label>`
+        )
+        .join('');
+    }
+
+    const headerEl = document.getElementById('prop-header-list');
+    headerEl.innerHTML = PROPAGATE_HEADER_LABELS.map(([k, lbl]) => {
+      const val = (state.sheet.header && state.sheet.header[k]) || '';
+      return `
+        <label style="display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-subtle);background:#fff;font-size:0.8rem;cursor:pointer;">
+          <input type="checkbox" class="prop-header-cb" value="${k}" />
+          <span>${lbl}${val ? `: <em>${String(val).slice(0, 18)}</em>` : ''}</span>
+        </label>`;
+    }).join('');
+
+    const p1El = document.getElementById('prop-p1-list');
+    p1El.innerHTML = (state.sheet.page1_slots || [])
+      .map(
+        (s) => `
+        <label style="display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-subtle);background:#fff;font-size:0.8rem;cursor:pointer;">
+          <input type="checkbox" class="prop-p1-cb" value="${s.code}" />
+          <strong>${s.code}</strong> <span>${(s.title || (s.active ? 'Ativo' : 'X')).slice(0, 22)}</span>
+        </label>`
+      )
+      .join('');
+
+    const appsEl = document.getElementById('prop-apps-list');
+    appsEl.innerHTML = (state.sheet.applications || [])
+      .filter((a) => a.title || a.active)
+      .map(
+        (a) => `
+        <label style="display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-subtle);background:#fff;font-size:0.8rem;cursor:pointer;">
+          <input type="checkbox" class="prop-app-cb" value="${a.code}" />
+          <strong>${a.code}</strong> <span>${(a.title || 'Aplicação').slice(0, 22)}</span>
+        </label>`
+      )
+      .join('') || `<span style="font-size:0.82rem;color:var(--text-muted);">Nenhuma aplicação ativa nesta ficha.</span>`;
+
+    document.getElementById('prop-colors').checked = false;
+    document.getElementById('prop-materials').checked = false;
+    document.getElementById('prop-regen').checked = true;
+    document.getElementById('propagate-modal').classList.add('is-open');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function closePropagateModal() {
+  document.getElementById('propagate-modal').classList.remove('is-open');
+}
+
+async function submitPropagateFamily() {
+  if (!state.sheet || !state.currentFamilyId) return;
+  if (typeof syncEditorToSheet === 'function') syncEditorToSheet();
+
+  const targetIds = Array.from(document.querySelectorAll('.prop-target-cb:checked')).map((el) => parseInt(el.value, 10));
+  const headerFields = Array.from(document.querySelectorAll('.prop-header-cb:checked')).map((el) => el.value);
+  const p1Codes = Array.from(document.querySelectorAll('.prop-p1-cb:checked')).map((el) => el.value);
+  const appCodes = Array.from(document.querySelectorAll('.prop-app-cb:checked')).map((el) => el.value);
+  const propColors = document.getElementById('prop-colors').checked;
+  const propMats = document.getElementById('prop-materials').checked;
+  const regen = document.getElementById('prop-regen').checked;
+
+  if (!targetIds.length) {
+    toast('Selecione ao menos uma ficha de destino.');
+    return;
+  }
+  if (!headerFields.length && !p1Codes.length && !appCodes.length && !propColors && !propMats) {
+    toast('Marque ao menos um item para propagar.');
+    return;
+  }
+
+  const btn = document.getElementById('btn-run-propagate');
+  btn.disabled = true;
+  btn.textContent = regen ? 'Propagando e regerando arquivos...' : 'Propagando...';
+  try {
+    const res = await fetch(`/api/families/${state.currentFamilyId}/propagate`, {
+      method: 'POST',
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        source_sheet: state.sheet,
+        target_sheet_ids: targetIds,
+        header_fields: headerFields,
+        p1_slot_codes: p1Codes,
+        app_codes: appCodes,
+        propagate_colors: propColors,
+        propagate_materials: propMats,
+        regenerate_files: regen,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return handleProtectedError(res, data, 'Erro ao propagar alterações.');
+    closePropagateModal();
+    const refs = (data.updated || []).map((u) => u.reference).join(', ');
+    toast(`Alterações aplicadas em ${data.updated_count} ficha(s): ${refs}`);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⇄ Aplicar nas Fichas Selecionadas';
+  }
 }
 
 window.addEventListener('DOMContentLoaded', init);

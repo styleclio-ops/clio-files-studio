@@ -49,10 +49,17 @@ def _get_drive_service():
         return None
 
 
+def _escape_drive_q(value: str) -> str:
+    """Escapa aspas simples e barras invertidas para queries da API v3 do Google Drive."""
+    return (value or "").replace("\\", "\\\\").replace("'", "\\'")
+
+
 def _ensure_subfolder(service, parent_id: str, folder_name: str) -> Optional[str]:
+    safe_name = _escape_drive_q(folder_name)
+    safe_parent = _escape_drive_q(parent_id)
     q = (
-        f"name = '{folder_name}' and mimeType = 'application/vnd.google-apps.folder' "
-        f"and '{parent_id}' in parents and trashed = false"
+        f"name = '{safe_name}' and mimeType = 'application/vnd.google-apps.folder' "
+        f"and '{safe_parent}' in parents and trashed = false"
     )
     res = service.files().list(q=q, spaces="drive", fields="files(id, name)").execute()
     files = res.get("files", [])
@@ -102,7 +109,9 @@ def sync_file_to_drive(local_path: Path, family_base_ref: str, sub_ref: Optional
         media = MediaFileUpload(str(local_path), mimetype=mime_type, resumable=True)
 
         # Check if file already exists in target folder to update instead of duplicating
-        q = f"name = '{local_path.name}' and '{target_parent}' in parents and trashed = false"
+        safe_fname = _escape_drive_q(local_path.name)
+        safe_parent = _escape_drive_q(target_parent)
+        q = f"name = '{safe_fname}' and '{safe_parent}' in parents and trashed = false"
         existing = service.files().list(q=q, spaces="drive", fields="files(id)").execute().get("files", [])
         if existing:
             file_id = existing[0]["id"]

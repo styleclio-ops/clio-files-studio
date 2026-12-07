@@ -4,16 +4,17 @@ import json
 import os
 import secrets
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from .config import DB_PATH, DEFAULT_DRIVE_FOLDER_ID
+from .config import DB_PATH, DEFAULT_DRIVE_FOLDER_ID, INITIAL_ADMIN_PASSWORD, SESSION_TTL_DAYS
 
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 15000")
     return conn
 
 
@@ -34,6 +35,11 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 def init_db() -> None:
     conn = get_conn()
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+    except Exception:
+        pass
     cur = conn.cursor()
 
     cur.executescript(
@@ -181,7 +187,7 @@ def init_db() -> None:
                 "admin",
                 "Administrador Clio",
                 "admin@cliostyle.com.br",
-                hash_password("clio2026"),
+                hash_password(INITIAL_ADMIN_PASSWORD),
                 "admin",
                 datetime.now().isoformat(),
             ),
@@ -258,15 +264,30 @@ def get_user_by_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
     conn = get_conn()
     row = conn.execute(
         """
-        SELECT u.id, u.username, u.full_name, u.email, u.role, u.active, u.created_at
+        SELECT u.id, u.username, u.full_name, u.email, u.role, u.active, u.created_at, s.created_at AS session_created_at
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token = ? AND u.active = 1
         """,
         (token,),
     ).fetchone()
+    if not row:
+        conn.close()
+        return None
+    # Valida expiração da sessão (padrão 30 dias)
+    try:
+        created_dt = datetime.fromisoformat(row["session_created_at"])
+        if datetime.now() - created_dt > timedelta(days=SESSION_TTL_DAYS):
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            conn.commit()
+            conn.close()
+            return None
+    except Exception:
+        pass
     conn.close()
-    return dict(row) if row else None
+    res = dict(row)
+    res.pop("session_created_at", None)
+    return res
 
 
 def delete_session(token: str) -> None:
