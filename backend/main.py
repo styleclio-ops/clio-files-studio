@@ -1355,11 +1355,16 @@ def _build_derived_sheet(
                 tw = ASSETS_DIR / "thermal_linning" / "thermal_white.jpg"
                 if tw.exists():
                     default_img = str(tw)
+            elif product_type == "lunchbag" and code == "06":
+                fole_p = ASSETS_DIR / "fole" / "fole_default.png"
+                if fole_p.exists():
+                    default_img = str(fole_p)
+            is_active_default = bool(tpl_slot.get("default_title")) and not bool(tpl_slot.get("optional"))
             derived_p1.append(
                 {
                     "code": code,
                     "title": tpl_slot.get("default_title", ""),
-                    "active": False if not tpl_slot.get("default_title") else True,
+                    "active": is_active_default,
                     "dimensions": "",
                     "image": default_img,
                     "source_file": "",

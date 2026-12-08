@@ -1369,6 +1369,8 @@ const THERMAL_LINNING_PRESETS = [
   { label: 'Forro Térmico Cinza (Gray)', url: '/storage/assets/thermal_linning/thermal_gray.jpg' },
 ];
 
+const FOLE_DEFAULT_IMAGE = '/storage/assets/fole/fole_default.png';
+
 function selectThermalPreset(kind, idx, url) {
   if (!url) return;
   const arr = kind === 'p1' ? state.sheet.page1_slots : state.sheet.applications;
@@ -1380,6 +1382,17 @@ function selectThermalPreset(kind, idx, url) {
   toast('Opção de Thermal Linning aplicada!');
 }
 
+function applyDefaultFoleImage(kind, idx) {
+  const arr = kind === 'p1' ? state.sheet.page1_slots : state.sheet.applications;
+  arr[idx].image = FOLE_DEFAULT_IMAGE;
+  arr[idx].source_file = '';
+  arr[idx].source_clip = null;
+  arr[idx].active = true;
+  renderSlotsEditors();
+  updateEditorTabCounts();
+  toast('Imagem padrão de Fole carregada!');
+}
+
 // --- SLOTS (PÁG. 1 E PÁG. 2) ---
 function renderSlotsEditors() {
   const renderGrid = (items, containerId, kind) => {
@@ -1388,6 +1401,7 @@ function renderSlotsEditors() {
       .map(
         (item, idx) => {
           const isThermal = /THERMAL/i.test(item.title || '');
+          const isFole = /FOLE/i.test(item.title || '');
           const thermalSelect = isThermal
             ? `<div class="field">
                 <label>Modelo de Thermal Linning</label>
@@ -1399,19 +1413,29 @@ function renderSlotsEditors() {
                 </select>
               </div>`
             : '';
+          const foleHelper = isFole
+            ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:0.75rem;color:var(--text-muted);background:var(--bg-subtle);padding:6px 8px;border-radius:8px;">
+                <span>${item.active ? 'Fole ativo (opcional)' : 'Opcional — marque se esta lancheira tiver Fole'}</span>
+                ${item.active && item.image !== FOLE_DEFAULT_IMAGE ? `<button type="button" class="btn btn--ghost btn--sm" style="padding:2px 6px;font-size:0.72rem;" onclick="applyDefaultFoleImage('${kind}', ${idx})">Usar foto padrão</button>` : ''}
+              </div>`
+            : '';
+          const switchLabel = isFole
+            ? (item.active ? 'Possui Fole' : 'Sem Fole (X)')
+            : (item.active ? 'Ativo' : 'Marcado com X');
           return `
         <div class="slot-card ${item.active ? '' : 'is-crossed'}">
           <div class="slot-card__top">
             <span class="slot-code">${item.code}</span>
             <label class="switch">
               <input type="checkbox" ${item.active ? 'checked' : ''} onchange="toggleSlot('${kind}', ${idx}, this.checked)" />
-              <span>${item.active ? 'Ativo' : 'Marcado com X'}</span>
+              <span>${switchLabel}</span>
             </label>
           </div>
           <div class="slot-preview">
             ${item.active ? (item.image ? `<img src="${item.image}" alt="${item.title}" />` : '<span style="font-size:0.78rem;color:#999;">Sem imagem</span>') : '<span class="slot-preview__x">✕</span>'}
           </div>
           ${thermalSelect}
+          ${foleHelper}
           <div class="field">
             <label>Título</label>
             <input type="text" value="${(item.title || '').replace(/"/g, '&quot;')}" oninput="updateSlotField('${kind}', ${idx}, 'title', this.value)" />
@@ -1438,6 +1462,12 @@ function renderSlotsEditors() {
 function toggleSlot(kind, idx, val) {
   const arr = kind === 'p1' ? state.sheet.page1_slots : state.sheet.applications;
   arr[idx].active = val;
+  if (val && /FOLE/i.test(arr[idx].title || '') && !arr[idx].image) {
+    arr[idx].image = FOLE_DEFAULT_IMAGE;
+    arr[idx].source_file = '';
+    arr[idx].source_clip = null;
+    toast('Fole ativado com a imagem padrão!');
+  }
   renderSlotsEditors();
   updateEditorTabCounts();
 }

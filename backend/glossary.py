@@ -116,8 +116,7 @@ GLOSSARY_PT_EN: List[Tuple[str, str]] = [
     ("COSTAS ACOLCHOADAS", "PADDED BACK"),
     ("CORPO PRINCIPAL", "MAIN BODY"),
     ("CORPO", "BODY"),
-    ("FOLE LATERAL", "SIDE GUSSET"),
-    ("FOLE", "GUSSET"),
+    # Nota: "FOLE" NÃO deve ser traduzido — já é o termo técnico padrão entendido pelas fábricas na China.
     ("BASE REFORÇADA", "REINFORCED BOTTOM"),
     ("BASE REFORCADA", "REINFORCED BOTTOM"),
     ("FUNDO", "BOTTOM"),
