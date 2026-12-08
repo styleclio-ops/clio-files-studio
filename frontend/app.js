@@ -30,6 +30,80 @@ const state = {
   lastExportedRef: '',
   lastWarnings: [],
   dragging: null,
+  requireAuth: false,
+  hasUnsavedEdits: false,
+};
+
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeJsArg(val) {
+  return String(val ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/"/g, '&quot;')
+    .replace(/\r|\n/g, ' ');
+}
+
+// Interceptador resiliente para chamadas /api/:
+// - Injeta Authorization automaticamente (suporte total a CLIO_REQUIRE_AUTH=1)
+// - Aplica timeout de segurança via AbortController
+// - Faz retry automático em cold-start do Render (502/503/504) e evita erro "Unexpected token '<'"
+const _nativeFetch = window.fetch.bind(window);
+window.fetch = async function resilientApiFetch(input, init = {}) {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  if (!url.startsWith('/api/')) {
+    return _nativeFetch(input, init);
+  }
+  const method = ((init && init.method) || 'GET').toUpperCase();
+  const isHeavy = url.includes('upload') || url.includes('generate') || url.includes('extract') || url.includes('propagate') || url.includes('backup');
+  const timeoutMs = isHeavy ? 180000 : 35000;
+
+  const attempt = async () => {
+    const headers = new Headers(init.headers || {});
+    if (state.token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${state.token}`);
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await _nativeFetch(input, { ...init, headers, signal: init.signal || ctrl.signal });
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Tempo limite excedido ao comunicar com o servidor. Tente novamente.');
+      }
+      throw new Error('Falha de conexão com o servidor. Verifique sua internet ou aguarde o servidor iniciar.');
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let res = await attempt();
+  if ((res.status === 502 || res.status === 503 || res.status === 504) && method === 'GET') {
+    toast('Servidor acordando... reconectando em instantes.');
+    await new Promise((r) => setTimeout(r, 2500));
+    res = await attempt();
+  }
+
+  // Protege res.json() contra páginas HTML de erro (502/503/timeout de proxy)
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('application/json') && res.status >= 500) {
+    const origJson = res.json.bind(res);
+    res.json = async () => {
+      try {
+        return await origJson();
+      } catch {
+        return { detail: 'Servidor temporariamente indisponível ou reiniciando. Tente novamente em alguns segundos.' };
+      }
+    };
+  }
+  return res;
 };
 
 function apiHeaders(extra = {}) {
@@ -60,27 +134,97 @@ function setProgress(visible, pct = 0, label = '') {
 // INIT
 // ============================================================================
 async function init() {
-  await Promise.all([loadMe(), loadProductTypes(), loadShapes(), loadDriveStatus()]);
+  await loadMe();
+  await Promise.all([loadProductTypes(), loadShapes(), loadDriveStatus()]);
   setupDropzones();
   setupForms();
   setupCanvasDragging();
+  setupUnsavedEditsGuard();
   renderProductTypes();
   renderStep2Shapes();
+  checkSavedDraftRecovery();
+}
+
+function setupUnsavedEditsGuard() {
+  const step3 = document.getElementById('step-3');
+  if (step3) {
+    step3.addEventListener('input', () => { state.hasUnsavedEdits = true; });
+    step3.addEventListener('change', () => { state.hasUnsavedEdits = true; });
+  }
+  window.addEventListener('beforeunload', (e) => {
+    if (state.currentStep === 3 && state.sheet && state.hasUnsavedEdits) {
+      saveDraft();
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+}
+
+function checkSavedDraftRecovery() {
+  try {
+    const raw = localStorage.getItem('clio_draft');
+    if (!raw) return;
+    const draft = JSON.parse(raw);
+    if (!draft || !draft.sheet || !draft.familyId) return;
+    const ageMs = Date.now() - new Date(draft.savedAt || 0).getTime();
+    if (ageMs > 24 * 60 * 60 * 1000) {
+      localStorage.removeItem('clio_draft');
+      return;
+    }
+    const step1 = document.getElementById('step-1');
+    if (!step1 || document.getElementById('draft-recovery-banner')) return;
+    const ref = (draft.sheet.header && draft.sheet.header.reference) || draft.baseRef || 'Ficha';
+    const banner = document.createElement('div');
+    banner.id = 'draft-recovery-banner';
+    banner.style.cssText = 'margin-bottom:14px;padding:12px 14px;border-radius:12px;background:#FFF7ED;border:1px solid #FDBA74;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.84rem;';
+    banner.innerHTML = `
+      <span>💾 Encontramos um rascunho não finalizado de <strong>${escapeHtml(ref)}</strong>. Deseja continuar de onde parou?</span>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn--primary btn--sm" onclick="recoverSavedDraft()">Recuperar Rascunho</button>
+        <button type="button" class="btn btn--ghost btn--sm" onclick="discardSavedDraft()">Descartar</button>
+      </div>`;
+    step1.prepend(banner);
+  } catch {}
+}
+
+function recoverSavedDraft() {
+  try {
+    const draft = JSON.parse(localStorage.getItem('clio_draft') || 'null');
+    if (!draft || !draft.sheet) return;
+    state.currentFamilyId = draft.familyId;
+    state.currentBaseRef = draft.baseRef || '';
+    state.sheet = draft.sheet;
+    state.hasUnsavedEdits = true;
+    const b = document.getElementById('draft-recovery-banner');
+    if (b) b.remove();
+    populateEditorFromSheet();
+    goStep(3);
+    switchEditorTab(1);
+    toast('Rascunho recuperado com sucesso!');
+  } catch {
+    toast('Não foi possível recuperar o rascunho.');
+  }
+}
+
+function discardSavedDraft() {
+  localStorage.removeItem('clio_draft');
+  const b = document.getElementById('draft-recovery-banner');
+  if (b) b.remove();
 }
 
 async function loadMe() {
-  if (!state.token) {
-    updateAuthUI();
-    return;
-  }
   try {
     const res = await fetch('/api/auth/me', { headers: apiHeaders() });
     const data = await res.json();
     state.user = data.user || null;
+    state.requireAuth = Boolean(data.require_auth);
   } catch {
     state.user = null;
   }
   updateAuthUI();
+  if (state.requireAuth && !state.user) {
+    openLoginModal();
+  }
 }
 
 function updateAuthUI() {
@@ -1936,6 +2080,8 @@ function showExportResult(data) {
   }
 
   goStep(4);
+  state.hasUnsavedEdits = false;
+  try { localStorage.removeItem('clio_draft'); } catch {}
   toast(`Ficha ${data.reference} pronta para download!`);
 }
 
@@ -1966,15 +2112,15 @@ async function loadFamiliesView() {
       <div class="family-card">
         <div class="family-card__top">
           <div>
-            <span class="badge badge--orange">Pasta ${f.base_ref}/</span>
-            <h3 style="margin-top:4px;">${f.base_ref} — ${f.series || ''} (${f.collection || ''})</h3>
-            <small style="color:var(--text-muted);">Designer: ${f.designer || '-'} • Responsável: ${f.responsible || '-'}</small>
+            <span class="badge badge--orange">Pasta ${escapeHtml(f.base_ref)}/</span>
+            <h3 style="margin-top:4px;">${escapeHtml(f.base_ref)} — ${escapeHtml(f.series || '')} (${escapeHtml(f.collection || '')})</h3>
+            <small style="color:var(--text-muted);">Designer: ${escapeHtml(f.designer || '-')} • Responsável: ${escapeHtml(f.responsible || '-')}</small>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn--primary btn--sm" onclick="openFamilyToDissect(${f.id})">+ Desmembrar</button>
             <a class="btn btn--outline btn--sm" href="/api/download/family/${f.id}/files-zip">Pasta files/ (.ZIP)</a>
             <a class="btn btn--dark btn--sm" href="/api/download/family/${f.id}/zip">Família (.ZIP)</a>
-            <button class="btn btn--ghost btn--sm" style="color:var(--danger);" onclick="deleteFamily(${f.id}, '${f.base_ref}')">Excluir</button>
+            <button class="btn btn--ghost btn--sm" style="color:var(--danger);" onclick="deleteFamily(${f.id}, '${escapeJsArg(f.base_ref)}')">Excluir</button>
           </div>
         </div>
         <div class="folder-tree">
@@ -1983,17 +2129,17 @@ async function loadFamiliesView() {
               (s) => `
               <div class="folder-item">
                 <div class="folder-item__ref">
-                  <span>${s.reference}</span>
+                  <span>${escapeHtml(s.reference)}</span>
                   <span class="badge ${s.status === 'mother' ? 'badge--dark' : s.status === 'draft' ? 'badge--orange' : 'badge--green'}">${s.status === 'mother' ? 'Ficha Mãe' : s.status === 'draft' ? 'Rascunho' : `ENVIO ${String(s.version_num || 1).padStart(2, '0')}`}</span>
                 </div>
-                <div style="font-size:0.8rem;color:var(--text-muted);">${s.item_name} • ${s.size || ''}</div>
+                <div style="font-size:0.8rem;color:var(--text-muted);">${escapeHtml(s.item_name)} • ${escapeHtml(s.size || '')}</div>
                 <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap;">
                   ${s.status === 'generated' ? `<a class="btn btn--primary btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="/api/download/sheet/${s.id}/svg" download>.SVG</a>` : ''}
                   ${s.ai_path ? `<a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="/api/download/sheet/${s.id}/ai" download>.AI</a>` : ''}
                   ${s.pdf_path ? `<a class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="/api/download/sheet/${s.id}/pdf" download>PDF</a>` : ''}
-                  ${s.status === 'generated' ? `<button class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" onclick="openVersionsModal(${s.id}, ${f.id}, '${f.base_ref}')">Histórico</button>` : ''}
-                  ${s.status !== 'mother' ? `<button class="btn btn--ghost btn--sm" style="padding:4px 10px;font-size:0.74rem;" onclick="reopenSheetInEditor(${s.id}, ${f.id}, '${f.base_ref}')">Editar</button>` : ''}
-                  ${s.status !== 'mother' ? `<button class="btn btn--ghost btn--sm" style="padding:4px 8px;font-size:0.74rem;color:var(--danger);" onclick="deleteSheet(${s.id}, '${s.reference}')">✕</button>` : ''}
+                  ${s.status === 'generated' ? `<button class="btn btn--outline btn--sm" style="padding:4px 10px;font-size:0.74rem;" onclick="openVersionsModal(${s.id}, ${f.id}, '${escapeJsArg(f.base_ref)}')">Histórico</button>` : ''}
+                  ${s.status !== 'mother' ? `<button class="btn btn--ghost btn--sm" style="padding:4px 10px;font-size:0.74rem;" onclick="reopenSheetInEditor(${s.id}, ${f.id}, '${escapeJsArg(f.base_ref)}')">Editar</button>` : ''}
+                  ${s.status !== 'mother' ? `<button class="btn btn--ghost btn--sm" style="padding:4px 8px;font-size:0.74rem;color:var(--danger);" onclick="deleteSheet(${s.id}, '${escapeJsArg(s.reference)}')">✕</button>` : ''}
                 </div>
               </div>`
             )
@@ -2052,9 +2198,9 @@ async function openVersionsModal(sheetId, familyId, baseRef) {
           <div style="background:var(--bg-subtle);border:1px solid var(--border-subtle);border-radius:10px;padding:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <div>
-                <span class="badge badge--orange">${v.envio_label}</span>
+                <span class="badge badge--orange">${escapeHtml(v.envio_label)}</span>
                 <strong style="margin-left:6px;font-size:0.86rem;">v${v.version_num}</strong>
-                <span style="font-size:0.74rem;color:var(--text-muted);margin-left:8px;">${(v.created_at || '').replace('T', ' ').slice(0, 16)} • ${v.created_by || 'guest'}</span>
+                <span style="font-size:0.74rem;color:var(--text-muted);margin-left:8px;">${escapeHtml((v.created_at || '').replace('T', ' ').slice(0, 16))} • ${escapeHtml(v.created_by || 'guest')}</span>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <a class="btn btn--primary btn--sm" style="padding:4px 10px;font-size:0.74rem;" href="${v.download_svg || `/api/download/version/${v.id}/svg`}" download>.SVG</a>
@@ -2063,7 +2209,7 @@ async function openVersionsModal(sheetId, familyId, baseRef) {
                 <button type="button" class="btn btn--dark btn--sm" style="padding:4px 10px;font-size:0.74rem;" onclick="restoreSheetVersion(${sheetId}, ${v.id})">Restaurar</button>
               </div>
             </div>
-            <div style="margin-top:6px;font-size:0.8rem;color:var(--text-secondary);">${v.change_summary || 'Sem notas de alteração'}</div>
+            <div style="margin-top:6px;font-size:0.8rem;color:var(--text-secondary);">${escapeHtml(v.change_summary || 'Sem notas de alteração')}</div>
           </div>`
         )
         .join('');
@@ -2308,19 +2454,19 @@ function renderLibraryShapes() {
     .map(
       (s) => `
       <div class="shape-card" style="cursor:default;">
-        <div class="shape-card__img"><img src="${s.preview_url}?t=${Date.now()}" alt="${s.name}" /></div>
+        <div class="shape-card__img"><img src="${escapeHtml(s.preview_url)}?t=${Date.now()}" alt="${escapeHtml(s.name)}" /></div>
         <div class="shape-card__body" style="flex-direction:column;align-items:stretch;gap:10px;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
             <div style="min-width:0;">
-              <div class="shape-card__title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${s.name}</div>
-              <small style="color:var(--text-muted);">${pMap[s.product_type] || s.product_type}</small>
+              <div class="shape-card__title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(s.name)}</div>
+              <small style="color:var(--text-muted);">${escapeHtml(pMap[s.product_type] || s.product_type)}</small>
               ${shapeHasSavedAnchors(s) ? '<div style="font-size:0.68rem;font-weight:700;color:var(--success);margin-top:2px;">🎯 Setas salvas</div>' : ''}
             </div>
-            <span class="shape-card__ext">${s.file_ext}</span>
+            <span class="shape-card__ext">${escapeHtml(s.file_ext)}</span>
           </div>
           <div style="display:flex;gap:6px;border-top:1px solid var(--border-subtle);padding-top:8px;">
             <button type="button" class="btn btn--outline btn--sm" style="flex:1;padding:6px 10px;" onclick="openEditShapeModal(${s.id})">Editar</button>
-            <button type="button" class="btn btn--ghost btn--sm" style="padding:6px 10px;color:var(--danger);" onclick="deleteShape(${s.id}, '${s.name.replace(/'/g, "\\'")}')">Excluir</button>
+            <button type="button" class="btn btn--ghost btn--sm" style="padding:6px 10px;color:var(--danger);" onclick="deleteShape(${s.id}, '${escapeJsArg(s.name)}')">Excluir</button>
           </div>
         </div>
       </div>`
@@ -2697,14 +2843,14 @@ async function openPropagateModal() {
 
     const targetsEl = document.getElementById('prop-targets-list');
     if (!siblings.length) {
-      targetsEl.innerHTML = `<span style="font-size:0.84rem;color:var(--text-muted);">Ainda não há outras fichas desmembradas nesta família além de <strong>${currentRef}</strong>. Desmembre os demais produtos primeiro para propagar alterações.</span>`;
+      targetsEl.innerHTML = `<span style="font-size:0.84rem;color:var(--text-muted);">Ainda não há outras fichas desmembradas nesta família além de <strong>${escapeHtml(currentRef)}</strong>. Desmembre os demais produtos primeiro para propagar alterações.</span>`;
     } else {
       targetsEl.innerHTML = siblings
         .map(
           (s) => `
           <label style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;border:1px solid var(--border-subtle);background:#fff;font-size:0.82rem;cursor:pointer;">
             <input type="checkbox" class="prop-target-cb" value="${s.id}" checked />
-            <strong>${s.reference}</strong> <span style="color:var(--text-muted);">${s.item_name || ''}</span>
+            <strong>${escapeHtml(s.reference)}</strong> <span style="color:var(--text-muted);">${escapeHtml(s.item_name || '')}</span>
           </label>`
         )
         .join('');
@@ -2716,7 +2862,7 @@ async function openPropagateModal() {
       return `
         <label style="display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-subtle);background:#fff;font-size:0.8rem;cursor:pointer;">
           <input type="checkbox" class="prop-header-cb" value="${k}" />
-          <span>${lbl}${val ? `: <em>${String(val).slice(0, 18)}</em>` : ''}</span>
+          <span>${escapeHtml(lbl)}${val ? `: <em>${escapeHtml(String(val).slice(0, 18))}</em>` : ''}</span>
         </label>`;
     }).join('');
 
@@ -2725,8 +2871,8 @@ async function openPropagateModal() {
       .map(
         (s) => `
         <label style="display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-subtle);background:#fff;font-size:0.8rem;cursor:pointer;">
-          <input type="checkbox" class="prop-p1-cb" value="${s.code}" />
-          <strong>${s.code}</strong> <span>${(s.title || (s.active ? 'Ativo' : 'X')).slice(0, 22)}</span>
+          <input type="checkbox" class="prop-p1-cb" value="${escapeHtml(s.code)}" />
+          <strong>${escapeHtml(s.code)}</strong> <span>${escapeHtml((s.title || (s.active ? 'Ativo' : 'X')).slice(0, 22))}</span>
         </label>`
       )
       .join('');
@@ -2737,8 +2883,8 @@ async function openPropagateModal() {
       .map(
         (a) => `
         <label style="display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;border:1px solid var(--border-subtle);background:#fff;font-size:0.8rem;cursor:pointer;">
-          <input type="checkbox" class="prop-app-cb" value="${a.code}" />
-          <strong>${a.code}</strong> <span>${(a.title || 'Aplicação').slice(0, 22)}</span>
+          <input type="checkbox" class="prop-app-cb" value="${escapeHtml(a.code)}" />
+          <strong>${escapeHtml(a.code)}</strong> <span>${escapeHtml((a.title || 'Aplicação').slice(0, 22))}</span>
         </label>`
       )
       .join('') || `<span style="font-size:0.82rem;color:var(--text-muted);">Nenhuma aplicação ativa nesta ficha.</span>`;

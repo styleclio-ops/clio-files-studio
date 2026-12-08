@@ -18,8 +18,10 @@ from __future__ import annotations
 import base64
 import io
 import math
+import os
 import re
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape as xml_escape
@@ -691,8 +693,13 @@ def generate_clio_pdf(
     title = f"Clio Style - {header.get('reference', '')} - {header.get('item', '')}"
     author = header.get("designer", "Clio Style")
 
+    uid = uuid.uuid4().hex[:8]
+    tmp_pdf = out_pdf_path.with_name(f".{out_pdf_path.name}.{uid}.tmp")
+    tmp_svg = out_svg_path.with_name(f".{out_svg_path.name}.{uid}.tmp") if out_svg_path else None
+    tmp_ai = out_ai_path.with_name(f".{out_ai_path.name}.{uid}.tmp") if out_ai_path else None
+
     dc = DualSheetCanvas(
-        out_pdf_path,
+        tmp_pdf,
         total_pages=total_pages,
         title=title,
         author=author,
@@ -1150,14 +1157,31 @@ def generate_clio_pdf(
 
             dc.end_page()
 
-    dc.save_pdf()
-    _apply_illustrator_artboard_boxes(out_pdf_path)
+    try:
+        dc.save_pdf()
+        _apply_illustrator_artboard_boxes(tmp_pdf)
 
-    if out_svg_path:
-        dc.write_svg(out_svg_path)
+        if tmp_svg and out_svg_path:
+            out_svg_path.parent.mkdir(parents=True, exist_ok=True)
+            dc.write_svg(tmp_svg)
 
-    if out_ai_path:
-        out_ai_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(out_pdf_path, out_ai_path)
+        if tmp_ai and out_ai_path:
+            out_ai_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tmp_pdf, tmp_ai)
+
+        # Troca atômica: só substitui os arquivos finais quando 100% da geração concluiu sem erro!
+        os.replace(str(tmp_pdf), str(out_pdf_path))
+        if tmp_svg and out_svg_path and tmp_svg.exists():
+            os.replace(str(tmp_svg), str(out_svg_path))
+        if tmp_ai and out_ai_path and tmp_ai.exists():
+            os.replace(str(tmp_ai), str(out_ai_path))
+    except Exception:
+        for tp in (tmp_pdf, tmp_svg, tmp_ai):
+            if tp:
+                try:
+                    tp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        raise
 
     return out_pdf_path, out_ai_path

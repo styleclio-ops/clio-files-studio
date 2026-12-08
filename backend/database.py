@@ -4,10 +4,35 @@ import json
 import os
 import secrets
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from .config import DB_PATH, DEFAULT_DRIVE_FOLDER_ID, INITIAL_ADMIN_PASSWORD, SESSION_TTL_DAYS
+
+_request_conns: ContextVar[Optional[List[sqlite3.Connection]]] = ContextVar("clio_request_conns", default=None)
+
+
+def begin_request_db_tracking() -> Any:
+    """Inicia rastreamento de conexões SQLite abertas durante uma requisição HTTP."""
+    return _request_conns.set([])
+
+
+def cleanup_request_db_tracking(token: Any) -> None:
+    """Garante rollback + fechamento de qualquer conexão SQLite não fechada (ex: após exceção)."""
+    conns = _request_conns.get() or []
+    for c in conns:
+        try:
+            if c.in_transaction:
+                c.rollback()
+        except Exception:
+            pass
+        try:
+            c.close()
+        except Exception:
+            pass
+    _request_conns.reset(token)
 
 
 def get_conn() -> sqlite3.Connection:
@@ -15,7 +40,31 @@ def get_conn() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 15000")
+    tracked = _request_conns.get()
+    if tracked is not None:
+        tracked.append(conn)
     return conn
+
+
+@contextmanager
+def db_session(commit: bool = False) -> Iterator[sqlite3.Connection]:
+    """Context manager seguro: garante rollback em exceção e fechamento sempre (sem vazamento de lock)."""
+    conn = get_conn()
+    try:
+        yield conn
+        if commit:
+            conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def hash_password(password: str, salt: Optional[str] = None) -> str:

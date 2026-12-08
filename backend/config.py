@@ -25,6 +25,7 @@ MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 AUTH_SECRET = os.environ.get("CLIO_AUTH_SECRET", "clio-style-files-studio-secret-2026")
 INITIAL_ADMIN_PASSWORD = os.environ.get("CLIO_ADMIN_PASSWORD", "clio2026")
 SESSION_TTL_DAYS = int(os.environ.get("CLIO_SESSION_TTL_DAYS", "30"))
+REQUIRE_AUTH = os.environ.get("CLIO_REQUIRE_AUTH", "0").strip().lower() in ("1", "true", "yes")
 
 # CORS origins (comma-separated, e.g. "https://clio.onrender.com,http://localhost:8088")
 CORS_ALLOWED_ORIGINS = [

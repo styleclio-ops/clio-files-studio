@@ -14,6 +14,7 @@ Gerencia:
 import copy
 import gc
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -24,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
+from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -40,6 +41,7 @@ from .config import (
     FAMILIES_DIR,
     MAX_UPLOAD_BYTES,
     PRIVATE_DIR,
+    REQUIRE_AUTH,
     SAMPLE_PDF_PATH,
     SHAPES_DIR,
     SESSION_TTL_DAYS,
@@ -47,7 +49,10 @@ from .config import (
     UPLOADS_DIR,
 )
 from .database import (
+    begin_request_db_tracking,
+    cleanup_request_db_tracking,
     create_session,
+    db_session,
     delete_session,
     get_conn,
     get_user_by_token,
@@ -60,11 +65,25 @@ from .drive_sync import get_drive_status, sync_file_to_drive
 from .glossary import translate_sheet_pt_to_en
 from .parser import extract_shape_from_sheet, inspect_file_asset, parse_mother_file, render_shape_preview
 from .pdf_generator import generate_clio_pdf
+from .security import (
+    LoginRateLimiter,
+    safe_resolve_storage_path,
+    sanitize_svg_file,
+    validate_uploaded_file_signature,
+)
 from .templates_catalog import PRODUCT_TYPES, resolve_pantone_hex
 from .validator import validate_sheet
 from .vector_colorizer import generate_colored_shape
 
-app = FastAPI(title="Clio Files Studio", version="1.2.0")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("clio_files_studio")
+
+login_rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
+
+app = FastAPI(title="Clio Files Studio", version="1.3.0")
 
 if CORS_ALLOWED_ORIGINS:
     app.add_middleware(
@@ -81,6 +100,60 @@ else:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+
+
+PUBLIC_API_PATHS = {
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/me",
+    "/api/product-types",
+}
+
+
+def _client_ip(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    return (request.client.host if request.client else "unknown") or "unknown"
+
+
+@app.middleware("http")
+async def security_and_db_lifecycle_middleware(request: Request, call_next):
+    db_tok = begin_request_db_tracking()
+    try:
+        path = request.url.path
+        # Modo de produção fechado (CLIO_REQUIRE_AUTH=1): exige login em todas as rotas /api/* protegidas
+        if REQUIRE_AUTH and path.startswith("/api/") and path not in PUBLIC_API_PATHS:
+            auth_h = request.headers.get("authorization") or ""
+            cookie_tok = request.cookies.get("clio_session") or ""
+            tok = auth_h.replace("Bearer ", "").strip() if auth_h else cookie_tok.strip()
+            if not tok or not get_user_by_token(tok):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Faça login para acessar a plataforma Clio Files Studio."},
+                )
+
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        return response
+    finally:
+        cleanup_request_db_tracking(db_tok)
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    err_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
+    logger.exception("[%s] Erro inesperado em %s %s", err_id, request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": f"Erro interno inesperado (código {err_id}). Tente novamente ou informe este código ao administrador.",
+            "error_id": err_id,
+        },
     )
 
 
@@ -149,12 +222,7 @@ def _to_storage_url(path_str: Optional[str]) -> str:
 
 
 def _from_storage_url(url_or_path: Optional[str]) -> str:
-    if not url_or_path:
-        return ""
-    if url_or_path.startswith("/storage/"):
-        rel = url_or_path[len("/storage/") :]
-        return str((STORAGE_DIR / rel).resolve())
-    return url_or_path
+    return safe_resolve_storage_path(url_or_path)
 
 
 def _serialize_sheet_for_client(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -279,19 +347,33 @@ def require_admin(user: Optional[Dict[str, Any]] = Depends(get_current_user)) ->
     return user
 
 
-async def _save_upload_file(upload: UploadFile, dest: Path) -> int:
+async def _save_upload_file(upload: UploadFile, dest: Path, validate_signature: bool = True) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
     total = 0
-    with dest.open("wb") as f:
-        while True:
-            chunk = await upload.read(1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > MAX_UPLOAD_BYTES:
+    try:
+        with dest.open("wb") as f:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    dest.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo de 200 MB.")
+                f.write(chunk)
+        if validate_signature:
+            try:
+                validate_uploaded_file_signature(dest, dest.suffix.lower())
+            except ValueError as exc:
                 dest.unlink(missing_ok=True)
-                raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo de 200 MB.")
-            f.write(chunk)
+                raise HTTPException(status_code=400, detail=str(exc))
+            if dest.suffix.lower() == ".svg":
+                sanitize_svg_file(dest)
+    except HTTPException:
+        raise
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
     return total
 
 
@@ -604,12 +686,30 @@ class UpdateUserPayload(BaseModel):
 
 
 @app.post("/api/auth/login")
-def login(payload: LoginPayload, response: Response):
-    conn = get_conn()
-    row = conn.execute("SELECT * FROM users WHERE username = ?", (payload.username.strip(),)).fetchone()
-    conn.close()
+def login(payload: LoginPayload, request: Request, response: Response):
+    username_clean = payload.username.strip()
+    ip = _client_ip(request)
+    user_key = f"{ip}:{username_clean.lower()}"
+    ip_key = f"ip:{ip}"
+
+    for key in (user_key, ip_key):
+        blocked, retry_after = login_rate_limiter.check_blocked(key)
+        if blocked:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Muitas tentativas inválidas de login. Aguarde {retry_after}s e tente novamente.",
+            )
+
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (username_clean,)).fetchone()
     if not row or not row["active"] or not verify_password(payload.password, row["password_hash"]):
+        login_rate_limiter.record_failure(user_key)
+        login_rate_limiter.record_failure(ip_key)
+        logger.warning("Login falhou para usuario='%s' ip='%s'", username_clean, ip)
         raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
+
+    login_rate_limiter.reset(user_key)
+    login_rate_limiter.reset(ip_key)
     token = create_session(row["id"])
     response.set_cookie(
         key="clio_session",
@@ -643,10 +743,9 @@ def logout(
     return {"ok": True}
 
 
-
 @app.get("/api/auth/me")
 def me(user: Optional[Dict[str, Any]] = Depends(get_current_user)):
-    return {"user": user}
+    return {"user": user, "require_auth": REQUIRE_AUTH}
 
 
 @app.get("/api/users")
